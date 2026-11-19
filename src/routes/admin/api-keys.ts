@@ -3,6 +3,7 @@ import {
   listApiKeys,
   getApiKeyById,
   revokeApiKey,
+  regenerateApiKey,
   deleteApiKey,
   updateApiKey,
   getApiKeySecret,
@@ -12,7 +13,7 @@ import {
   getDedicatedCredentialSnapshot,
   getProviderDefaultKey,
 } from '../../db/repositories/api-keys.js';
-import { createApiKey } from '../../services/api-key.js';
+import { createApiKey, generateApiKey } from '../../services/api-key.js';
 import { ModelPolicySchema } from '../../services/model-policy.js';
 import { isBorrowActive } from '../../services/borrow.js';
 
@@ -375,6 +376,42 @@ adminApiKeys.post('/:id/revoke', async (c) => {
   await revokeApiKey(id);
   const updated = await getApiKeyById(id);
   return c.json({ data: updated });
+});
+
+// POST /admin/api-keys/:id/regenerate - 重新生成密钥（防误改：仅已撤销的 key 可用）
+// 旧密钥在撤销时已失效；这里换新 keySecret 并恢复 active，其余属性（模式/
+// 绑定/权限/配额）原样保留。新明文仅本次响应返回一次（与创建一致）。
+adminApiKeys.post('/:id/regenerate', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (isNaN(id)) {
+    return c.json({ error: 'Invalid key ID' }, 400);
+  }
+
+  const existing = await getApiKeyById(id);
+  if (!existing) {
+    return c.json({ error: 'API key not found' }, 404);
+  }
+  // 两步闸是防误改的核心：必须先显式撤销（明确表达「旧密钥作废」的意图）
+  // 才能重新生成。对 active key 直接重新生成会让正在使用的客户端静默换钥。
+  if (existing.status !== 'revoked') {
+    return c.json({ error: '请先撤销密钥后再重新生成' }, 400);
+  }
+
+  const generated = generateApiKey(existing.mode);
+  // 已过期的 expiresAt 保留会让新密钥生成即失效（validateApiKey 拒绝过期
+  // key），清掉；未到期/永不过期的保留原值。
+  const expired = !!existing.expiresAt && existing.expiresAt.getTime() <= Date.now();
+
+  // 写时原子校验（repo WHERE status='revoked'）：读检查与写入之间的窗口内
+  // 被并发 regenerate 抢先（状态已变回 active）时影响 0 行，拒绝并让管理员
+  // 刷新重试——否则本次响应返回的明文一落地就被覆盖失效。
+  const affected = await regenerateApiKey(id, generated, expired);
+  if (affected === 0) {
+    return c.json({ error: '密钥状态已变化（可能已被其他管理员重新生成），请刷新后重试' }, 409);
+  }
+
+  const updated = await getApiKeyById(id);
+  return c.json({ data: { ...updated, plainText: generated.plainText } });
 });
 
 // DELETE /admin/api-keys/:id - delete key (only if revoked/expired)

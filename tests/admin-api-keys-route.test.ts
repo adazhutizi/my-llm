@@ -5,6 +5,7 @@ vi.mock('../src/db/repositories/api-keys.js', () => ({
   listApiKeys: vi.fn(),
   getApiKeyById: vi.fn(),
   revokeApiKey: vi.fn(),
+  regenerateApiKey: vi.fn(),
   deleteApiKey: vi.fn(),
   updateApiKey: vi.fn(),
   getApiKeySecret: vi.fn(),
@@ -17,23 +18,27 @@ vi.mock('../src/db/repositories/api-keys.js', () => ({
 
 vi.mock('../src/services/api-key.js', () => ({
   createApiKey: vi.fn(),
+  generateApiKey: vi.fn(),
 }));
 
 import { adminApiKeys } from '../src/routes/admin/api-keys.js';
 import {
   getApiKeyById,
   updateApiKey,
+  regenerateApiKey,
   setApiKeyBorrow,
   clearApiKeyBorrow,
   getDedicatedCredentialSnapshot,
   getProviderDefaultKey,
   providerExists,
 } from '../src/db/repositories/api-keys.js';
-import { createApiKey } from '../src/services/api-key.js';
+import { createApiKey, generateApiKey } from '../src/services/api-key.js';
 
 const mockedGetApiKeyById = vi.mocked(getApiKeyById);
 const mockedUpdateApiKey = vi.mocked(updateApiKey);
 const mockedCreateApiKey = vi.mocked(createApiKey);
+const mockedGenerateApiKey = vi.mocked(generateApiKey);
+const mockedRegenerateApiKey = vi.mocked(regenerateApiKey);
 const mockedSetApiKeyBorrow = vi.mocked(setApiKeyBorrow);
 const mockedClearApiKeyBorrow = vi.mocked(clearApiKeyBorrow);
 const mockedGetSnapshot = vi.mocked(getDedicatedCredentialSnapshot);
@@ -482,5 +487,109 @@ describe('DELETE /admin/api-keys/:id/borrow - manual restore', () => {
 
     expect(res.status).toBe(400);
     expect(mockedClearApiKeyBorrow).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /admin/api-keys/:id/regenerate - 防误改两步闸（先撤销才能重新生成）', () => {
+  function makeApp() {
+    const app = new Hono();
+    app.route('/', adminApiKeys);
+    return app;
+  }
+
+  const generated = { plainText: 'usr_sk_newsecret', secret: 'usr_sk_newsecret', prefix: 'usr_sk_newsec' };
+
+  it('rejects an active key with 400 and does not touch the secret', async () => {
+    mockedGetApiKeyById.mockResolvedValue({ ...existingKey, status: 'active' } as never);
+
+    const res = await makeApp().request('/1/regenerate', { method: 'POST' });
+
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toContain('请先撤销');
+    expect(mockedGenerateApiKey).not.toHaveBeenCalled();
+    expect(mockedRegenerateApiKey).not.toHaveBeenCalled();
+  });
+
+  it('rejects quota_exceeded keys too — only revoked keys qualify', async () => {
+    mockedGetApiKeyById.mockResolvedValue({ ...existingKey, status: 'quota_exceeded' } as never);
+
+    const res = await makeApp().request('/1/regenerate', { method: 'POST' });
+
+    expect(res.status).toBe(400);
+    expect(mockedRegenerateApiKey).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a missing key', async () => {
+    mockedGetApiKeyById.mockResolvedValue(null as never);
+
+    const res = await makeApp().request('/999/regenerate', { method: 'POST' });
+
+    expect(res.status).toBe(404);
+  });
+
+  it('regenerates a revoked key: new secret by mode, status active, plaintext once', async () => {
+    const revoked = { ...existingKey, status: 'revoked' as const };
+    mockedGetApiKeyById
+      .mockResolvedValueOnce(revoked as never)
+      .mockResolvedValueOnce({ ...revoked, status: 'active', keyPrefix: generated.prefix } as never);
+    mockedGenerateApiKey.mockReturnValue(generated);
+    mockedRegenerateApiKey.mockResolvedValue(1);
+
+    const res = await makeApp().request('/1/regenerate', { method: 'POST' });
+
+    expect(res.status).toBe(200);
+    // 按原 mode 生成（前缀 usr_sk_/app_sk_/adm_sk_/ded_sk_ 不变）
+    expect(mockedGenerateApiKey).toHaveBeenCalledWith('user');
+    // 未过期/永不过期 → 保留原 expiresAt（clearExpiry=false）
+    expect(mockedRegenerateApiKey).toHaveBeenCalledWith(1, generated, false);
+    const body = await res.json();
+    // 明文只在本次响应出现一次（与创建端点同口径）
+    expect(body.data.plainText).toBe('usr_sk_newsecret');
+    expect(body.data.status).toBe('active');
+  });
+
+  it('returns 409 when a concurrent regenerate won the race (0 rows affected)', async () => {
+    // 读检查时仍是 revoked，但条件更新影响 0 行 = 写入窗口内被并发 regenerate
+    // 抢先（状态已变回 active）。必须拒绝，否则本次返回的明文一落地就失效。
+    mockedGetApiKeyById.mockResolvedValue({ ...existingKey, status: 'revoked' } as never);
+    mockedGenerateApiKey.mockReturnValue(generated);
+    mockedRegenerateApiKey.mockResolvedValue(0);
+
+    const res = await makeApp().request('/1/regenerate', { method: 'POST' });
+
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toContain('密钥状态已变化');
+  });
+
+  it('clears an already-expired expiresAt so the new key is not born dead', async () => {
+    mockedGetApiKeyById.mockResolvedValue({
+      ...existingKey,
+      status: 'revoked',
+      expiresAt: new Date(Date.now() - 86_400_000),
+    } as never);
+    mockedGenerateApiKey.mockReturnValue(generated);
+    mockedRegenerateApiKey.mockResolvedValue(1);
+
+    const res = await makeApp().request('/1/regenerate', { method: 'POST' });
+
+    expect(res.status).toBe(200);
+    expect(mockedRegenerateApiKey).toHaveBeenCalledWith(1, generated, true);
+  });
+
+  it('keeps a future expiresAt untouched (clearExpiry=false)', async () => {
+    mockedGetApiKeyById.mockResolvedValue({
+      ...existingKey,
+      status: 'revoked',
+      expiresAt: new Date(Date.now() + 86_400_000),
+    } as never);
+    mockedGenerateApiKey.mockReturnValue(generated);
+    mockedRegenerateApiKey.mockResolvedValue(1);
+
+    const res = await makeApp().request('/1/regenerate', { method: 'POST' });
+
+    expect(res.status).toBe(200);
+    expect(mockedRegenerateApiKey).toHaveBeenCalledWith(1, generated, false);
   });
 });

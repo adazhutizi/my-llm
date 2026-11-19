@@ -32,9 +32,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { listApiKeys, createApiKey, updateApiKey, revokeApiKey, deleteApiKey, restoreTarget, revealApiKey, listUsers, listApps, listProviders } from '@/lib/api';
+import { listApiKeys, createApiKey, updateApiKey, revokeApiKey, regenerateApiKey, deleteApiKey, restoreTarget, revealApiKey, listUsers, listApps, listProviders } from '@/lib/api';
 import type { ApiKey, CreateApiKeyResponse, UpdateApiKeyRequest, User, App, Provider } from '@/lib/types';
-import { Loader2, Copy, Check, Settings2, Eye, EyeOff, ScrollText, PieChart, Search, Pencil, Boxes, ShieldBan, ArrowLeftRight } from 'lucide-react';
+import { Loader2, Copy, Check, Settings2, Eye, EyeOff, ScrollText, PieChart, Search, Pencil, Boxes, ShieldBan, ArrowLeftRight, RefreshCw } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { InlineCombobox } from '@/components/inline-combobox';
 import { QuotaConfigDialog } from '@/components/quota-config-dialog';
@@ -66,8 +66,9 @@ export default function ApiKeysPage() {
   const [apps, setApps] = useState<App[]>([]);
   const [providerList, setProviderList] = useState<Provider[]>([]);
 
-  // Created key display
+  // Created key display（创建/重新生成共用，标题按场景区分）
   const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [createdKeyTitle, setCreatedKeyTitle] = useState('API 密钥已创建');
   const [copied, setCopied] = useState(false);
 
   // Reveal key state
@@ -77,6 +78,10 @@ export default function ApiKeysPage() {
 
   // Revoke confirmation
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
+
+  // Regenerate confirmation（防误改：仅已撤销的密钥可重新生成）
+  const [regenTarget, setRegenTarget] = useState<ApiKey | null>(null);
+  const [regenerating, setRegenerating] = useState(false);
 
   // Delete confirmation
   const [deleteTarget, setDeleteTarget] = useState<ApiKey | null>(null);
@@ -162,6 +167,7 @@ export default function ApiKeysPage() {
       if (form.expiresAt) data.expiresAt = form.expiresAt + '+08:00';
 
       const res: CreateApiKeyResponse = await createApiKey(data);
+      setCreatedKeyTitle('API 密钥已创建');
       setCreatedKey(res.plainText);
       setShowCreate(false);
       setForm({ mode: 'user', name: '', userId: '', appId: '', expiresAt: '', providerId: '', upstreamApiKey: '' });
@@ -178,9 +184,31 @@ export default function ApiKeysPage() {
     try {
       await revokeApiKey(revokeTarget.id);
       setRevokeTarget(null);
+      // 行内展开的明文随撤销失效，收起避免误复制
+      setRevealedKey(null);
       load();
     } catch (err) {
       alert(err instanceof Error ? err.message : '撤销 API 密钥失败');
+    }
+  }
+
+  // 重新生成：旧密钥已在撤销时失效，这里换新密钥并恢复可用；新明文仅展示一次
+  async function handleRegenerate() {
+    if (!regenTarget) return;
+    setRegenerating(true);
+    try {
+      const res = await regenerateApiKey(regenTarget.id);
+      setRegenTarget(null);
+      // 行内展开的还是旧密钥的明文（revealedKey 按 id 缓存），不收起会把
+      // 已失效的旧串误当新密钥复制走
+      setRevealedKey(null);
+      setCreatedKeyTitle('API 密钥已重新生成');
+      setCreatedKey(res.plainText);
+      load();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : '重新生成 API 密钥失败');
+    } finally {
+      setRegenerating(false);
     }
   }
 
@@ -500,7 +528,7 @@ export default function ApiKeysPage() {
             <ScrollText className="mr-1 h-4 w-4" />
             日志
           </Button>
-          {key.status === 'active' && (
+          {(key.status === 'active' || key.status === 'expired') && (
             <Button
               variant="ghost"
               size="sm"
@@ -518,6 +546,16 @@ export default function ApiKeysPage() {
               onClick={(e) => { e.stopPropagation(); handleRestore(key); }}
             >
               恢复
+            </Button>
+          )}
+          {key.status === 'revoked' && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={(e) => { e.stopPropagation(); setRegenTarget(key); }}
+            >
+              <RefreshCw className="mr-1 h-4 w-4" />
+              重新生成
             </Button>
           )}
           {(key.status === 'revoked' || key.status === 'expired') && (
@@ -713,11 +751,11 @@ export default function ApiKeysPage() {
           </DialogContent>
         </Dialog>
 
-        {/* Created key dialog */}
+        {/* Created / regenerated key dialog */}
         <Dialog open={!!createdKey} onOpenChange={() => setCreatedKey(null)}>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>API 密钥已创建</DialogTitle>
+              <DialogTitle>{createdKeyTitle}</DialogTitle>
               <DialogDescription>请复制此密钥。您也可以随时在密钥列表中点击「查看」来查看。</DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
@@ -741,13 +779,36 @@ export default function ApiKeysPage() {
             <AlertDialogHeader>
               <AlertDialogTitle>撤销 API 密钥</AlertDialogTitle>
               <AlertDialogDescription>
-                确定要撤销 &quot;{revokeTarget?.name}&quot; 吗？此操作无法撤销。
+                确定要撤销 &quot;{revokeTarget?.name}&quot; 吗？撤销后密钥立即失效、无法恢复原密钥；如需继续使用，可在撤销后重新生成新密钥，或直接删除。
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>取消</AlertDialogCancel>
               <AlertDialogAction onClick={handleRevoke} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
                 撤销
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        {/* Regenerate confirmation（防误改：仅已撤销的密钥可重新生成） */}
+        <AlertDialog open={!!regenTarget} onOpenChange={() => setRegenTarget(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>重新生成 API 密钥</AlertDialogTitle>
+              <AlertDialogDescription>
+                将为 &quot;{regenTarget?.name}&quot; 生成新密钥并恢复为激活状态，名称、配额、模型限制等配置保持不变；原密钥已在撤销时失效。新密钥仅显示一次，请及时复制。
+                {regenTarget?.expiresAt && new Date(regenTarget.expiresAt).getTime() <= Date.now() ? ' 已过期的有效期将被清除（新密钥永不过期），可稍后在编辑中重新设置。' : ''}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>取消</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={handleRegenerate}
+                disabled={regenerating}
+              >
+                {regenerating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {regenerating ? '生成中...' : '重新生成'}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

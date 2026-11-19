@@ -244,6 +244,47 @@ export async function deleteApiKey(id: number) {
   await db.delete(apiKeys).where(eq(apiKeys.id, id));
 }
 
+/**
+ * 重新生成密钥：换新的 keySecret/keyPrefix 并恢复 active。同一行的新生命
+ * 周期，顺带清两类旧残留：
+ * - 借调快照（borrowed_* 字段组）：借来的上游凭证属于旧生命周期，保留会在
+ *   新密钥激活后立即生效，变成管理员的意外行为；与 clearApiKeyBorrow 同
+ *   口径（borrowMode 为 notNull 无默认，语义由 borrowed_upstream_key
+ *   IS NOT NULL 表达，不清）。
+ * - 已过期的 expiresAt（clearExpiry=true 时置 null）：保留会让新密钥生成
+ *   即失效；未到期/永不过期的原值保留。
+ *
+ * WHERE 带 status='revoked'：两步闸的**写时原子校验**。读时检查（路由先
+ * getApiKeyById）与写入之间存在竞态窗口——两个并发 regenerate 都能读到
+ * revoked、各自生成新 secret，后写覆盖先写，先返回给管理员的明文立刻失效。
+ * 条件更新保证只有一个请求真正换钥：set 的 secret 每次都是新随机值、必然
+ * changed，故 affectedRows===0 ⟺ WHERE 未命中（已被并发 regenerate 改回
+ * active）。返回受影响行数供路由判定。
+ */
+export async function regenerateApiKey(
+  id: number,
+  generated: { secret: string; prefix: string },
+  clearExpiry: boolean,
+): Promise<number> {
+  const db = getDb();
+  const res = await db
+    .update(apiKeys)
+    .set({
+      keySecret: generated.secret,
+      keyPrefix: generated.prefix,
+      status: 'active',
+      ...(clearExpiry ? { expiresAt: null } : {}),
+      borrowedUpstreamKey: null,
+      borrowedProviderId: null,
+      borrowedFromKeyId: null,
+      borrowExpiresAt: null,
+      borrowStartedAt: null,
+      borrowNote: null,
+    })
+    .where(and(eq(apiKeys.id, id), eq(apiKeys.status, 'revoked')));
+  return res[0].affectedRows;
+}
+
 export async function updateApiKey(
   id: number,
   updates: { name?: string; permissions?: Record<string, unknown>; expiresAt?: Date | null; upstreamApiKey?: string; providerId?: number },

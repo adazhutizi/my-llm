@@ -263,6 +263,11 @@ export function revokeApiKey(id: number): Promise<ApiKey> {
   return fetchUnwrap<ApiKey>(`/api-keys/${id}/revoke`, { method: 'POST' });
 }
 
+/** 重新生成密钥（后端要求先撤销）；新明文仅本次响应返回一次 */
+export function regenerateApiKey(id: number): Promise<ApiKey & { plainText: string }> {
+  return fetchUnwrap<ApiKey & { plainText: string }>(`/api-keys/${id}/regenerate`, { method: 'POST' });
+}
+
 export function deleteApiKey(id: number): Promise<void> {
   return fetchUnwrap(`/api-keys/${id}`, { method: 'DELETE' });
 }
