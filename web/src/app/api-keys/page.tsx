@@ -894,6 +894,12 @@ export default function ApiKeysPage() {
               </div>
               {editTarget?.mode === 'dedicated' && (
                 <>
+                  {editTarget.borrow && (editTarget.borrow.active || editTarget.borrow.scheduled) && (
+                    <p className="text-xs text-amber-700 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
+                      该密钥当前存在{editTarget.borrow.active ? '生效中' : '已预约'}的借调（→ {editTarget.borrow.providerName ?? `#${editTarget.borrow.providerId}`}）。
+                      保存换绑或轮换上游密钥将自动解除借调，立即改用下方新绑定。
+                    </p>
+                  )}
                   <div className="space-y-2">
                     <Label>服务商 *</Label>
                     <InlineCombobox

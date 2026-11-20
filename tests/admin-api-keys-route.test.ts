@@ -180,6 +180,144 @@ describe('PATCH /admin/api-keys/:id - modelPolicy validation', () => {
   });
 });
 
+describe('PATCH /admin/api-keys/:id - dedicated re-binding clears borrow', () => {
+  function makeApp() {
+    const app = new Hono();
+    app.route('/', adminApiKeys);
+    return app;
+  }
+
+  const dedicatedKey = {
+    ...existingKey,
+    id: 7,
+    mode: 'dedicated',
+    userId: null,
+    providerId: 2,
+    upstreamApiKeyEnc: 'sk-original',
+    borrow: null,
+  };
+
+  function patch(body: unknown, id = 7) {
+    return makeApp().request(`/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it('clears an active/scheduled borrow when re-binding the provider', async () => {
+    mockedGetApiKeyById.mockResolvedValue(dedicatedKey as never);
+    mockedProviderExists.mockResolvedValue(true);
+    mockedUpdateApiKey.mockResolvedValue();
+    mockedClearApiKeyBorrow.mockResolvedValue();
+
+    const res = await patch({ providerId: 3, upstreamApiKey: 'sk-new' });
+
+    expect(res.status).toBe(200);
+    // 换绑 = 新生命周期：借调快照必须随之解除，否则 authMiddleware 的
+    // dedicated 分支按 borrowed_* 覆盖新绑定，换绑静默不生效（不限期借调
+    // 尤其永不回退——「同时更换服务商和密钥后无法使用」的根因）。
+    expect(mockedClearApiKeyBorrow).toHaveBeenCalledWith(7);
+    expect(mockedUpdateApiKey).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ providerId: 3, upstreamApiKey: 'sk-new' }),
+    );
+  });
+
+  it('clears the borrow when only rotating the upstream key', async () => {
+    mockedGetApiKeyById.mockResolvedValue(dedicatedKey as never);
+    mockedUpdateApiKey.mockResolvedValue();
+    mockedClearApiKeyBorrow.mockResolvedValue();
+
+    const res = await patch({ name: 'K1', upstreamApiKey: 'sk-rotated' });
+
+    expect(res.status).toBe(200);
+    expect(mockedClearApiKeyBorrow).toHaveBeenCalledWith(7);
+    expect(mockedUpdateApiKey).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ upstreamApiKey: 'sk-rotated' }),
+    );
+  });
+
+  it('keeps the borrow when only renaming or changing expiry', async () => {
+    mockedGetApiKeyById.mockResolvedValue(dedicatedKey as never);
+    mockedUpdateApiKey.mockResolvedValue();
+
+    const res = await patch({ name: 'renamed', expiresAt: null });
+
+    expect(res.status).toBe(200);
+    expect(mockedClearApiKeyBorrow).not.toHaveBeenCalled();
+  });
+
+  it('rejects upstreamApiKey on non-dedicated keys with 400', async () => {
+    mockedGetApiKeyById.mockResolvedValue(existingKey as never);
+
+    const res = await patch({ upstreamApiKey: 'sk-stray' }, 1);
+
+    expect(res.status).toBe(400);
+    expect(mockedUpdateApiKey).not.toHaveBeenCalled();
+    expect(mockedClearApiKeyBorrow).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST+PATCH /admin/api-keys - upstream key trim', () => {
+  function makeApp() {
+    const app = new Hono();
+    app.route('/', adminApiKeys);
+    return app;
+  }
+
+  it('trims surrounding whitespace from upstreamApiKey on create', async () => {
+    mockedCreateApiKey.mockResolvedValue({ record: existingKey, plainText: 'usr_sk_new' } as never);
+
+    const res = await makeApp().request('/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'dedicated', name: 'K', providerId: 2, upstreamApiKey: ' sk-abc \n' }),
+    });
+
+    expect(res.status).toBe(201);
+    // 粘贴带入的不可见空白会让上游拒鉴权(password 框肉眼不可见)——
+    // 「更换上游密钥后无法使用」的根因,入口必须 trim。
+    expect(mockedCreateApiKey).toHaveBeenCalledWith(
+      expect.objectContaining({ upstreamApiKey: 'sk-abc' }),
+    );
+  });
+
+  it('trims surrounding whitespace from upstreamApiKey on update', async () => {
+    const dedicated = { ...existingKey, mode: 'dedicated', providerId: 2 };
+    mockedGetApiKeyById.mockResolvedValue(dedicated as never);
+    mockedUpdateApiKey.mockResolvedValue();
+    mockedClearApiKeyBorrow.mockResolvedValue();
+
+    const res = await makeApp().request('/1', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'K', upstreamApiKey: ' sk-new ' }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(mockedUpdateApiKey).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ upstreamApiKey: 'sk-new' }),
+    );
+  });
+
+  it('rejects a whitespace-only upstreamApiKey on update with 400', async () => {
+    const dedicated = { ...existingKey, mode: 'dedicated', providerId: 2 };
+    mockedGetApiKeyById.mockResolvedValue(dedicated as never);
+
+    const res = await makeApp().request('/1', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'K', upstreamApiKey: '   ' }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(mockedUpdateApiKey).not.toHaveBeenCalled();
+  });
+});
+
 describe('POST /admin/api-keys/:id/borrow - upstream borrow', () => {
   function makeApp() {
     const app = new Hono();

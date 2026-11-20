@@ -89,7 +89,9 @@ adminApiKeys.post('/', async (c) => {
   const permissions = body.permissions as Record<string, unknown> | undefined;
   const expiresAt = body.expiresAt ? new Date(body.expiresAt as string) : undefined;
   const providerId = body.providerId as number | undefined;
-  const upstreamApiKey = body.upstreamApiKey as string | undefined;
+  // 凭证统一 trim:粘贴极易带入首尾空白(编辑框 type=password 肉眼不可见),
+  // 带空白的 Bearer 上游一律拒鉴权——「更换上游密钥后无法使用」的根因之一。
+  const upstreamApiKey = (body.upstreamApiKey as string | undefined)?.trim();
 
   if (mode === 'user' && !userId) {
     return c.json({ error: 'userId is required for user mode keys' }, 400);
@@ -182,7 +184,8 @@ adminApiKeys.post('/:id/borrow', async (c) => {
 
   const sourceKeyId = body.sourceKeyId as number | undefined;
   const providerId = body.providerId as number | undefined;
-  const upstreamApiKey = body.upstreamApiKey as string | undefined;
+  // 凭证 trim,同创建/编辑(纯空白 trim 后为空串 → 走「借服务商默认密钥」分支)。
+  const upstreamApiKey = (body.upstreamApiKey as string | undefined)?.trim();
 
   let effectiveProviderId: number;
   let effectiveKey: string;
@@ -330,7 +333,14 @@ adminApiKeys.patch('/:id', async (c) => {
   const expiresAt = body.expiresAt !== undefined
     ? (body.expiresAt ? new Date(body.expiresAt as string) : null)
     : undefined;
-  const upstreamApiKey = body.upstreamApiKey as string | undefined;
+  const upstreamApiKey = (body.upstreamApiKey as string | undefined)?.trim();
+  if (upstreamApiKey !== undefined && existing.mode !== 'dedicated') {
+    return c.json({ error: '只有一对一转发密钥可以配置上游密钥' }, 400);
+  }
+  // 纯空白 trim 后为空串:显式 400 而非静默忽略,让管理员知道粘贴的内容有问题。
+  if (upstreamApiKey === '') {
+    return c.json({ error: '上游 API 密钥不能为纯空白字符' }, 400);
+  }
 
   const permissionsError = checkPermissions(permissions);
   if (permissionsError) {
@@ -353,6 +363,16 @@ adminApiKeys.patch('/:id', async (c) => {
       return c.json({ error: '服务商不存在' }, 404);
     }
     providerId = pid;
+  }
+
+  // 换绑服务商 / 轮换上游密钥 = 开启新生命周期：顺带解除借调（与 regenerate
+  // 同口径）。生效中或已预约的借调快照指向旧上游，保留会让新绑定静默不生效
+  // ——authMiddleware 的 dedicated 分支按 borrowed_* 覆盖实际凭证，「不限期」
+  // 借调（expiresAt=null）更是永不回退，表现即「换绑后怎么都不通 / 时好时坏」。
+  // 只改 name/expiresAt 不清（改名字不影响借调）。clearApiKeyBorrow 的 WHERE
+  // 带 IS NOT NULL：无借用的行是 no-op（幂等）。
+  if (existing.mode === 'dedicated' && (providerId !== undefined || upstreamApiKey !== undefined)) {
+    await clearApiKeyBorrow(id);
   }
 
   await updateApiKey(id, { name, permissions, expiresAt, upstreamApiKey, providerId });

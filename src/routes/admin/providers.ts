@@ -40,11 +40,16 @@ adminProviders.post('/', async (c) => {
 
   const db = getDb();
 
+  // 默认密钥 trim(同 api-keys 的 upstreamApiKey):粘贴带入的不可见空白会让
+  // Provider 管线发上游的凭证被拒;trim 后空串归 null(= 未配置)。
+  const apiKeyRaw = (body.apiKey ?? body.apiKeyEnc) as string | null | undefined;
+  const apiKeyEnc = apiKeyRaw == null || apiKeyRaw === '' ? null : apiKeyRaw.trim() || null;
+
   await db.insert(providers).values({
     name,
     apiType: apiType ?? 'openai',
     baseUrl,
-    apiKeyEnc: ((body.apiKey ?? body.apiKeyEnc) as string | null | undefined) ?? null,
+    apiKeyEnc,
     config: (body.config as Record<string, unknown>) ?? null,
     isActive: (body.isActive as boolean) ?? true,
   });
@@ -93,8 +98,11 @@ adminProviders.patch('/:id', async (c) => {
     setFields.apiType = body.apiType;
   }
   if (body.baseUrl !== undefined) setFields.baseUrl = body.baseUrl;
-  if (body.apiKey !== undefined) setFields.apiKeyEnc = body.apiKey;
-  if (body.apiKeyEnc !== undefined) setFields.apiKeyEnc = body.apiKeyEnc;
+  // 默认密钥 trim(空串/纯空白归 null = 清除),理由同 POST。
+  const newApiKey = (body.apiKey ?? body.apiKeyEnc) as string | null | undefined;
+  if (newApiKey !== undefined) {
+    setFields.apiKeyEnc = newApiKey == null ? null : newApiKey.trim() || null;
+  }
   if (body.config !== undefined) setFields.config = body.config;
   if (body.isActive !== undefined) setFields.isActive = body.isActive;
 
