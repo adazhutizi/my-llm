@@ -2,11 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import type { AuthContext } from '../src/middleware/auth.js';
 import { dedicatedProxyMiddleware } from '../src/middleware/dedicated-proxy.js';
+import { trackUsageAndEnforceQuota } from '../src/middleware/usage-track.js';
 
-// dedicated-proxy 在流式 finally 里直接调 trackUsage / persistRequestLog(不经
-// 中间件),mock 掉以免触碰 DB。logger mock 同 passthrough.test.ts(避免 pino +
-// getConfig 初始化副作用)。
-vi.mock('../src/middleware/usage-track.js', () => ({ trackUsage: vi.fn() }));
+// dedicated-proxy 在流式 finally 里直接调 trackUsageAndEnforceQuota /
+// persistRequestLog(不经中间件),mock 掉以免触碰 DB / Redis / 配额禁用。
+// logger mock 同 passthrough.test.ts(避免 pino + getConfig 初始化副作用)。
+vi.mock('../src/middleware/usage-track.js', () => ({
+  trackUsage: vi.fn(),
+  trackUsageAndEnforceQuota: vi.fn(),
+}));
 vi.mock('../src/middleware/request-log.js', () => ({ persistRequestLog: vi.fn() }));
 vi.mock('../src/utils/logger.js', () => ({
   getLogger: () => ({
@@ -101,6 +105,14 @@ describe('dedicatedProxyMiddleware (一对一透传)', () => {
     // 其余上游头不透传
     expect(res.headers.get('content-encoding')).toBeNull();
     expect(res.headers.get('x-request-id')).toBeNull();
+
+    // 流式 finally 走 trackUsageAndEnforceQuota(非裸 trackUsage):dedicated 跳过
+    // quotaCheckMiddleware,流结束回调是唯一能跑「超限自动禁用」的时机——只记账
+    // 不禁用曾让 dedicated 流式在配额 150% 时仍持续放行。
+    expect(trackUsageAndEnforceQuota).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ model: 'gpt-4o' }),
+    );
   });
 
   it('非流式响应透传上游 content-type(application/json 原样)', async () => {

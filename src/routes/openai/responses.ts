@@ -11,7 +11,7 @@ import {
   formatOpenAIError,
   type GatewayStatusCode,
 } from '../../utils/errors.js';
-import { trackUsage } from '../../middleware/usage-track.js';
+import { trackUsageAndEnforceQuota } from '../../middleware/usage-track.js';
 import { persistRequestLog } from '../../middleware/request-log.js';
 import type { UsageData } from '../../middleware/usage-track.js';
 import { estimateTokens, extractTextLength, estimateTokensFromMessages } from '../../utils/token-estimate.js';
@@ -245,6 +245,19 @@ responses.post('/', async (c) => {
         collectedChunks.push(data);
         await stream.writeSSE({ ...(event ? { event } : {}), data });
       };
+      // 收尾阶段的 write(response.failed / *.done / response.completed):客户端
+      // 可能已断开,写失败不能向上抛——抛了会中断回调、跳过末尾的记账+配额执行
+      // (断开的流式同样消耗了上游 token,不记账=该请求免费;若客户端行为模式是
+      // 「长流式+反复中途断开」,配额将永不触发)。循环内的 writeAndCollect 刻意
+      // 保持抛错语义:断开后尽早跳出,不空转上游。
+      const writeAndCollectSafe = async (data: string, event?: string) => {
+        collectedChunks.push(data);
+        try {
+          await stream.writeSSE({ ...(event ? { event } : {}), data });
+        } catch {
+          // client disconnected — swallow so billing below still runs
+        }
+      };
 
       // Emit response.created event
       await writeAndCollect(JSON.stringify({
@@ -363,7 +376,7 @@ responses.post('/', async (c) => {
             : streamErr instanceof Error
               ? streamErr.message
               : 'Stream error';
-        await writeAndCollect(JSON.stringify({
+        await writeAndCollectSafe(JSON.stringify({
           type: 'response.failed',
           response: { id: responseId, status: 'failed', error: { message: errMsg } },
         }), 'response.failed');
@@ -394,21 +407,21 @@ responses.post('/', async (c) => {
           status: finalStatus,
           content: [{ type: 'output_text', text: textBuf, annotations: [] }],
         };
-        await writeAndCollect(JSON.stringify({
+        await writeAndCollectSafe(JSON.stringify({
           type: 'response.output_text.done',
           item_id: messageId,
           output_index: msgIndex,
           content_index: 0,
           text: textBuf,
         }), 'response.output_text.done');
-        await writeAndCollect(JSON.stringify({
+        await writeAndCollectSafe(JSON.stringify({
           type: 'response.content_part.done',
           item_id: messageId,
           output_index: msgIndex,
           content_index: 0,
           part: { type: 'output_text', text: textBuf, annotations: [] },
         }), 'response.content_part.done');
-        await writeAndCollect(JSON.stringify({
+        await writeAndCollectSafe(JSON.stringify({
           type: 'response.output_item.done',
           output_index: msgIndex,
           item: messageItem,
@@ -417,7 +430,7 @@ responses.post('/', async (c) => {
       }
 
       // Emit response.completed event with the final message item in output
-      await writeAndCollect(JSON.stringify({
+      await writeAndCollectSafe(JSON.stringify({
         type: 'response.completed',
         response: {
           id: responseId,
@@ -445,9 +458,11 @@ responses.post('/', async (c) => {
       };
       c.set('usage', usage satisfies UsageData);
 
-      // Persist log & usage directly — middleware can't see stream callback data
+      // Persist log & usage directly — middleware can't see stream callback data.
+      // trackUsageAndEnforceQuota(非裸 trackUsage):流式回调是本请求唯一能跑
+      // 「超限自动禁用」的时机(usageTrackMiddleware 早已跳过)。
       try {
-        await trackUsage(c, usage);
+        await trackUsageAndEnforceQuota(c, usage);
         await persistRequestLog(c, usage, requestBody, streamStartTime, true, {
           responseHeaders: provider.streamResponseHeaders ?? undefined,
           // Synthetic merged body so the log detail's response_body isn't empty

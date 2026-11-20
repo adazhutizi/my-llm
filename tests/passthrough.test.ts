@@ -2,9 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import { passthroughUpstream, type PassthroughOptions } from '../src/services/passthrough.js';
 
-// passthrough 在流式 finally 里直接调 trackUsage / persistRequestLog(不经中间件)。
-// 非流式则只 c.set('usage') 由后续中间件消费——此处用后置中间件捕获该值来断言。
-vi.mock('../src/middleware/usage-track.js', () => ({ trackUsage: vi.fn() }));
+// passthrough 在流式 finally 里直接调 trackUsageAndEnforceQuota / persistRequestLog
+// (不经中间件)。非流式则只 c.set('usage') 由后续中间件消费——此处用后置中间件
+// 捕获该值来断言。
+vi.mock('../src/middleware/usage-track.js', () => ({
+  trackUsage: vi.fn(),
+  trackUsageAndEnforceQuota: vi.fn(),
+}));
 vi.mock('../src/middleware/request-log.js', () => ({ persistRequestLog: vi.fn() }));
 // getLogger 需先 createLogger() 初始化全局单例(触发 pino + getConfig 副作用);mock
 // 成 no-op 让本文件独立,不依赖其他测试文件是否已先初始化 logger。
@@ -18,10 +22,10 @@ vi.mock('../src/utils/logger.js', () => ({
   }),
 }));
 
-import { trackUsage } from '../src/middleware/usage-track.js';
+import { trackUsageAndEnforceQuota } from '../src/middleware/usage-track.js';
 import { persistRequestLog } from '../src/middleware/request-log.js';
 
-const mockedTrackUsage = vi.mocked(trackUsage);
+const mockedTrackUsage = vi.mocked(trackUsageAndEnforceQuota);
 const mockedPersistRequestLog = vi.mocked(persistRequestLog);
 
 const fetchMock = vi.fn();

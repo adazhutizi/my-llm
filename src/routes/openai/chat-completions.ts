@@ -11,7 +11,7 @@ import {
   formatOpenAIError,
   type GatewayStatusCode,
 } from '../../utils/errors.js';
-import { trackUsage } from '../../middleware/usage-track.js';
+import { trackUsageAndEnforceQuota } from '../../middleware/usage-track.js';
 import { persistRequestLog } from '../../middleware/request-log.js';
 import type { UsageData } from '../../middleware/usage-track.js';
 import { estimateTokens, extractTextLength, estimateTokensFromMessages } from '../../utils/token-estimate.js';
@@ -335,6 +335,18 @@ chatCompletions.post('/', async (c) => {
         collectedChunks.push(data);
         await stream.writeSSE({ data });
       };
+      // 收尾阶段的 write(error chunk / [DONE]):客户端可能已断开,写失败不能
+      // 向上抛——抛了会中断回调、跳过末尾的记账+配额执行(断开的流式同样消耗
+      // 了上游 token,不记账=该请求免费;若客户端行为模式是「长流式+反复中途
+      // 断开」,配额将永不触发)。循环内的 writeAndCollect 刻意保持抛错语义。
+      const writeAndCollectSafe = async (data: string) => {
+        collectedChunks.push(data);
+        try {
+          await stream.writeSSE({ data });
+        } catch {
+          // client disconnected — swallow so billing below still runs
+        }
+      };
 
       try {
         for await (const chunk of streamIter) {
@@ -442,11 +454,15 @@ chatCompletions.post('/', async (c) => {
             : streamErr instanceof Error
               ? streamErr.message
               : 'Stream error';
-        await writeAndCollect(JSON.stringify({ error: { message: errMsg } }));
+        await writeAndCollectSafe(JSON.stringify({ error: { message: errMsg } }));
       }
 
       collectedChunks.push('[DONE]');
-      await stream.writeSSE({ data: '[DONE]' });
+      try {
+        await stream.writeSSE({ data: '[DONE]' });
+      } catch {
+        // client disconnected — swallow so billing below still runs
+      }
 
       // Fallback estimation when provider returns 0 tokens
       if (providerCfg.estimateFallback && promptTokens + cacheRead === 0) {
@@ -466,9 +482,11 @@ chatCompletions.post('/', async (c) => {
       };
       c.set('usage', usage satisfies UsageData);
 
-      // Persist log & usage directly — middleware can't see stream callback data
+      // Persist log & usage directly — middleware can't see stream callback data.
+      // trackUsageAndEnforceQuota(非裸 trackUsage):流式回调是本请求唯一能跑
+      // 「超限自动禁用」的时机(usageTrackMiddleware 早已跳过)。
       try {
-        await trackUsage(c, usage);
+        await trackUsageAndEnforceQuota(c, usage);
         await persistRequestLog(c, usage, requestBody, streamStartTime, true, {
           responseHeaders: provider.streamResponseHeaders ?? undefined,
           // Synthetic merged body so the log detail's response_body isn't empty

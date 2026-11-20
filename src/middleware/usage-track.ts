@@ -102,25 +102,45 @@ async function checkAndDisableIfQuotaExceeded(auth: AuthContext): Promise<void> 
   }
 }
 
-export async function usageTrackMiddleware(c: Context, next: Next) {
-  await next();
-
-  const usage = c.get('usage') as UsageData | undefined;
-  if (!usage) return;
-
+/**
+ * Persist usage AND run post-usage quota enforcement (optimistic cache
+ * increment + auto-disable on exceed). Single entry point shared by the
+ * middleware post-response phase and streaming handlers' post-stream
+ * callbacks.
+ *
+ * Streaming handlers deliberately leave `usage` unset when they return the
+ * streaming Response — usageTrackMiddleware has already resumed and skipped
+ * by then, so the stream-end callback must run enforcement itself. Before
+ * this helper existed, every streaming path (dedicated proxy, passthrough,
+ * the three LLM routes) called trackUsage alone: usage_records accumulated
+ * fine (dashboards showed 150% of quota) but status=quota_exceeded was NEVER
+ * written for streaming traffic. Combined with quotaCheckMiddleware skipping
+ * dedicated keys entirely (request body format is unknown), dedicated
+ * streaming requests bypassed quota enforcement altogether — they could keep
+ * calling at 150% of quota.
+ *
+ * Failure isolation: trackUsage errors propagate to the caller (the request
+ * log the caller persists right after stays skipped, same as before). The
+ * cache increment and the disable check are best-effort — caught and logged
+ * here so a quota-enforcement hiccup cannot drop the caller's request log.
+ */
+export async function trackUsageAndEnforceQuota(
+  c: Context,
+  usage: UsageData
+): Promise<void> {
   const auth = c.get('auth') as AuthContext | undefined;
   if (!auth) return;
 
-  try {
-    await trackUsage(c, usage);
+  await trackUsage(c, usage);
 
-    // Optimistically update cache with actual usage (includes cache tokens so the
-    // fast quota pre-check matches the DB-backed disable decision).
-    const totalTokens =
-      usage.promptTokens +
-      usage.completionTokens +
-      (usage.cacheReadTokens ?? 0) +
-      (usage.cacheCreationTokens ?? 0);
+  // Optimistically update cache with actual usage (includes cache tokens so the
+  // fast quota pre-check matches the DB-backed disable decision).
+  const totalTokens =
+    usage.promptTokens +
+    usage.completionTokens +
+    (usage.cacheReadTokens ?? 0) +
+    (usage.cacheCreationTokens ?? 0);
+  try {
     await incrementQuotaCache(`quota:api_key:${auth.keyId}`, totalTokens);
     if (auth.userId != null) {
       await incrementQuotaCache(`quota:user:${auth.userId}`, totalTokens);
@@ -136,9 +156,26 @@ export async function usageTrackMiddleware(c: Context, next: Next) {
       `quota:api_key:${auth.keyId}:model:${usage.model}`,
       totalTokens,
     );
+  } catch (err) {
+    getLogger().error({ err }, 'Failed to increment quota cache');
+  }
 
-    // Check and auto-disable if any target exceeded quota
+  // Check and auto-disable if any target exceeded quota
+  try {
     await checkAndDisableIfQuotaExceeded(auth);
+  } catch (err) {
+    getLogger().error({ err }, 'Failed to enforce quota after usage tracking');
+  }
+}
+
+export async function usageTrackMiddleware(c: Context, next: Next) {
+  await next();
+
+  const usage = c.get('usage') as UsageData | undefined;
+  if (!usage) return;
+
+  try {
+    await trackUsageAndEnforceQuota(c, usage);
   } catch (err) {
     getLogger().error({ err }, 'Failed to track usage');
   }

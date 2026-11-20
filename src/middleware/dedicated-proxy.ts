@@ -1,7 +1,7 @@
 import { Context, Next } from 'hono';
 import { stream } from 'hono/streaming';
 import type { AuthContext } from './auth.js';
-import { trackUsage, type UsageData } from './usage-track.js';
+import { trackUsageAndEnforceQuota, type UsageData } from './usage-track.js';
 import { persistRequestLog } from './request-log.js';
 import { getLogger } from '../utils/logger.js';
 import { UPSTREAM_TIMEOUT_MS } from '../providers/base.js';
@@ -338,8 +338,12 @@ export async function dedicatedProxyMiddleware(c: Context, next: Next) {
         // already ran (before the stream callback) and skipped because usage
         // was left unset — so we must persist usage_records ourselves here,
         // exactly like chat-completions.ts does for streaming.
+        // trackUsageAndEnforceQuota (not bare trackUsage): dedicated keys skip
+        // quotaCheckMiddleware entirely, so the stream-end callback is the ONLY
+        // place quota enforcement (auto-disable) runs for dedicated streaming —
+        // without it the key keeps working at any usage level.
         try {
-          await trackUsage(c, streamUsage);
+          await trackUsageAndEnforceQuota(c, streamUsage);
           await persistRequestLog(c, streamUsage, requestBodyParsed, startTime, true, {
             responseHeaders,
             responseBody: mergedResponseBody,

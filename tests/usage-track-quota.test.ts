@@ -85,7 +85,7 @@ vi.mock('../src/utils/logger.js', () => ({
   createLogger: vi.fn(),
 }));
 
-import { usageTrackMiddleware } from '../src/middleware/usage-track.js';
+import { usageTrackMiddleware, trackUsageAndEnforceQuota } from '../src/middleware/usage-track.js';
 import { checkQuota } from '../src/services/quota.js';
 import { incrementQuotaCache } from '../src/services/quota-cache.js';
 
@@ -195,5 +195,66 @@ describe('usageTrackMiddleware - quota auto-disable', () => {
 
     expect(vi.mocked(checkQuota)).toHaveBeenCalledTimes(3); // all targets checked in parallel
     expect(mockDb.update).toHaveBeenCalledTimes(1); // but only one disable
+  });
+});
+
+describe('trackUsageAndEnforceQuota - streaming paths', () => {
+  // 流式 handler 在流结束回调里直接调 trackUsageAndEnforceQuota(usage 刻意不设,
+  // usageTrackMiddleware 早已跳过)。钉死:流式路径的记账必须同样触发缓存递增 +
+  // 超限自动禁用——此前流式只调裸 trackUsage,quota_exceeded 状态永远写不上,
+  // dedicated 流式(dedicated 又跳过 quotaCheckMiddleware)在配额 150% 时仍持续放行。
+  function makeStreamingContext(auth: AuthContext) {
+    return {
+      get: (key: string) => (key === 'auth' ? auth : undefined),
+      set: vi.fn(),
+    } as unknown as Parameters<typeof trackUsageAndEnforceQuota>[0];
+  }
+
+  it('disables the target when quota is exceeded (stream-end callback)', async () => {
+    vi.mocked(checkQuota).mockResolvedValue({
+      over: true,
+      reason: 'daily token quota exceeded (used: 1500, limit: 1000)',
+    });
+
+    const auth: AuthContext = { mode: 'dedicated', keyId: 7 };
+    const usage: UsageData = {
+      model: 'gpt-4o',
+      provider: 'example',
+      promptTokens: 100,
+      completionTokens: 200,
+      isError: false,
+    };
+
+    await trackUsageAndEnforceQuota(makeStreamingContext(auth), usage);
+
+    expect(mockDb.update).toHaveBeenCalled(); // setTargetStatus → disable
+    expect(vi.mocked(incrementQuotaCache)).toHaveBeenCalledWith('quota:api_key:7', 300);
+  });
+
+  it('isolation: cache increment failure must not break the disable check, and neither throws', async () => {
+    // enforce 是流式回调里 persistRequestLog 之前的兄弟语句:任何一步抛错都会让
+    // 请求日志被跳过。cache increment 与 disable check 各自兜底,只有 trackUsage
+    // 的错误允许传播(与旧中间件行为一致)。
+    vi.mocked(incrementQuotaCache).mockRejectedValueOnce(new Error('redis down'));
+    vi.mocked(checkQuota).mockResolvedValue({ over: false });
+
+    const auth: AuthContext = { mode: 'dedicated', keyId: 7 };
+    const usage: UsageData = {
+      model: 'gpt-4o',
+      provider: 'example',
+      promptTokens: 1,
+      completionTokens: 1,
+      isError: false,
+    };
+
+    await expect(
+      trackUsageAndEnforceQuota(makeStreamingContext(auth), usage),
+    ).resolves.toBeUndefined();
+    expect(vi.mocked(checkQuota)).toHaveBeenCalled(); // increment 失败仍执行禁用检查
+
+    vi.mocked(checkQuota).mockRejectedValueOnce(new Error('db down'));
+    await expect(
+      trackUsageAndEnforceQuota(makeStreamingContext(auth), usage),
+    ).resolves.toBeUndefined(); // disable check 失败也不抛
   });
 });

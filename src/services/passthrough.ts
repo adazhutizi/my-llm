@@ -1,6 +1,6 @@
 import { Context } from 'hono';
 import { stream } from 'hono/streaming';
-import { trackUsage, type UsageData } from '../middleware/usage-track.js';
+import { trackUsageAndEnforceQuota, type UsageData } from '../middleware/usage-track.js';
 import { persistRequestLog } from '../middleware/request-log.js';
 import { getLogger } from '../utils/logger.js';
 import { UPSTREAM_TIMEOUT_MS } from '../providers/base.js';
@@ -310,7 +310,10 @@ export async function passthroughUpstream(
         };
 
         try {
-          await trackUsage(c, streamUsage);
+          // trackUsageAndEnforceQuota(非裸 trackUsage):流式回调是本请求唯一能跑
+          // 「超限自动禁用」的时机(usageTrackMiddleware 早已跳过)——流式只记账
+          // 不禁用的话,quota_exceeded 状态永远写不上。
+          await trackUsageAndEnforceQuota(c, streamUsage);
           await persistRequestLog(c, streamUsage, requestBody, startTime, true, {
             responseHeaders,
             responseBody: mergedResponseBody,

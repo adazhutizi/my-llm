@@ -11,7 +11,7 @@ import {
   formatAnthropicError,
   type GatewayStatusCode,
 } from '../../utils/errors.js';
-import { trackUsage } from '../../middleware/usage-track.js';
+import { trackUsageAndEnforceQuota } from '../../middleware/usage-track.js';
 import { persistRequestLog } from '../../middleware/request-log.js';
 import type { UsageData } from '../../middleware/usage-track.js';
 import { estimateTokens, extractTextLength, estimateTokensFromMessages } from '../../utils/token-estimate.js';
@@ -263,6 +263,19 @@ messages.post('/', async (c) => {
         collectedChunks.push(data);
         await stream.writeSSE({ ...(event ? { event } : {}), data });
       };
+      // 收尾阶段的 write(error chunk / message_stop 等):客户端可能已断开,
+      // 写失败不能向上抛——抛了会中断回调、跳过末尾的记账+配额执行(断开的
+      // 流式同样消耗了上游 token,不记账=该请求免费;若客户端行为模式是
+      // 「长流式+反复中途断开」,配额将永不触发)。循环内的 writeAndCollect
+      // 刻意保持抛错语义:断开后尽早跳出,不空转上游。
+      const writeAndCollectSafe = async (data: string, event?: string) => {
+        collectedChunks.push(data);
+        try {
+          await stream.writeSSE({ ...(event ? { event } : {}), data });
+        } catch {
+          // client disconnected — swallow so billing below still runs
+        }
+      };
 
       try {
         // message_start
@@ -390,7 +403,7 @@ messages.post('/', async (c) => {
             : streamErr instanceof Error
               ? streamErr.message
               : 'Stream error';
-        await writeAndCollect(JSON.stringify({ type: 'error', error: { type: 'api_error', message: errMsg } }), 'error');
+        await writeAndCollectSafe(JSON.stringify({ type: 'error', error: { type: 'api_error', message: errMsg } }), 'error');
       }
 
       // Fallback estimation when provider returns 0 tokens
@@ -412,9 +425,11 @@ messages.post('/', async (c) => {
       };
       c.set('usage', usage satisfies UsageData);
 
-      // Persist log & usage directly — middleware can't see stream callback data
+      // Persist log & usage directly — middleware can't see stream callback data.
+      // trackUsageAndEnforceQuota(非裸 trackUsage):流式回调是本请求唯一能跑
+      // 「超限自动禁用」的时机(usageTrackMiddleware 早已跳过)。
       try {
-        await trackUsage(c, usage);
+        await trackUsageAndEnforceQuota(c, usage);
         await persistRequestLog(c, usage, requestBody, streamStartTime, true, {
           responseHeaders: provider.streamResponseHeaders ?? undefined,
           // Synthetic merged body so the log detail's response_body isn't empty
