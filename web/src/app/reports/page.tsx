@@ -48,11 +48,29 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 
-function defaultDates() {
-  // Beijing-day boundaries — the backend parses the naive datetime-local
-  // string as CST (same basis as /logs). Window is [today-7d 00:00, today 23:59] CST.
+// Stock window per trend granularity (Beijing-day boundaries — the backend
+// parses the naive datetime-local string as CST, same basis as /logs; end is
+// always [today 23:59]). 7 days is right for daily buckets but degenerate for
+// week/month (1-2 points) and over-dense for hour (~170 points), so each
+// granularity gets a window that yields a readable number of buckets:
+// hour→48h, day→7d, week→12w (~a quarter), month→12m (~a year).
+function defaultDates(granularity: ReportGranularity) {
   const today = beijingTodayStart();
-  const start = new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const start = new Date(today);
+  switch (granularity) {
+    case 'hour':
+      start.setUTCDate(start.getUTCDate() - 1);
+      break;
+    case 'week':
+      start.setUTCDate(start.getUTCDate() - 84);
+      break;
+    case 'month':
+      start.setUTCMonth(start.getUTCMonth() - 12);
+      break;
+    default:
+      start.setUTCDate(start.getUTCDate() - 7);
+      break;
+  }
   const end = new Date(today.getTime() + 24 * 60 * 60 * 1000 - 1000);
   return { dateFrom: toBeijingDateTimeLocal(start), dateTo: toBeijingDateTimeLocal(end) };
 }
@@ -77,7 +95,6 @@ function ReportsPageContent() {
   // route client-side under static export, hence the <Suspense> boundary below.
   const searchParams = useSearchParams();
   const router = useRouter();
-  const defaults = defaultDates();
 
   const [filters, setFilters] = useState({
     model: searchParams.get('model') ?? '',
@@ -93,8 +110,13 @@ function ReportsPageContent() {
     groupId: '',
     hideArchived: false,
   });
-  const [dateFrom, setDateFrom] = useState(searchParams.get('from') ?? defaults.dateFrom);
-  const [dateTo, setDateTo] = useState(searchParams.get('to') ?? defaults.dateTo);
+  const [dateFrom, setDateFrom] = useState(searchParams.get('from') ?? defaultDates('day').dateFrom);
+  const [dateTo, setDateTo] = useState(searchParams.get('to') ?? defaultDates('day').dateTo);
+  // Which granularity the current window is the stock default of — null once
+  // the user edits the inputs (or a deep link pins ?from). Switching granularity
+  // re-derives the window only while it is still default-state, so user-picked
+  // ranges are never silently overwritten.
+  const [datePreset, setDatePreset] = useState<ReportGranularity | null>(searchParams.get('from') ? null : 'day');
   const [granularity, setGranularity] = useState<ReportGranularity>('day');
 
   const [filterOptions, setFilterOptions] = useState<{ models: string[]; providers: string[] }>({ models: [], providers: [] });
@@ -156,6 +178,8 @@ function ReportsPageContent() {
     const to = searchParams.get('to');
     if (from) setDateFrom((prev) => (prev === from ? prev : from));
     if (to) setDateTo((prev) => (prev === to ? prev : to));
+    // A deep-linked ?from pins a custom window — granularity switches stop re-deriving it.
+    if (from) setDatePreset(null);
   }, [searchParams]);
 
   // Build the backend filter params from the current draft. Mirrors how /logs
@@ -214,7 +238,7 @@ function ReportsPageContent() {
   }, [load]);
 
   const handleReset = () => {
-    const d = defaultDates();
+    const d = defaultDates(granularity);
     setFilters({
       model: '', provider: '', statusCode: '', requestPath: '', userAgent: '',
       featureId: '', appUserId: '', userId: '', apiKeyId: '', appId: '', groupId: '',
@@ -222,6 +246,21 @@ function ReportsPageContent() {
     });
     setDateFrom(d.dateFrom);
     setDateTo(d.dateTo);
+    setDatePreset(granularity);
+  };
+
+  // Switching trend granularity re-derives the date window while it is still in
+  // default state (see datePreset) so bucket counts stay readable — hour gets
+  // ~48 points instead of ~170, week/month get ~13 instead of 1-2. A custom
+  // window (user-edited or deep-linked) is left untouched.
+  const handleGranularityChange = (g: ReportGranularity) => {
+    setGranularity(g);
+    if (datePreset !== null && datePreset !== g) {
+      const d = defaultDates(g);
+      setDateFrom(d.dateFrom);
+      setDateTo(d.dateTo);
+      setDatePreset(g);
+    }
   };
 
   // Deep-link to /logs carrying the fields /logs reads from the URL (entity
@@ -260,11 +299,25 @@ function ReportsPageContent() {
       <div className="flex flex-wrap gap-4 items-end">
         <div>
           <Label>开始时间</Label>
-          <Input type="datetime-local" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+          <Input
+            type="datetime-local"
+            value={dateFrom}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              setDatePreset(null);
+            }}
+          />
         </div>
         <div>
           <Label>结束时间</Label>
-          <Input type="datetime-local" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+          <Input
+            type="datetime-local"
+            value={dateTo}
+            onChange={(e) => {
+              setDateTo(e.target.value);
+              setDatePreset(null);
+            }}
+          />
         </div>
         <div className="w-[200px]">
           <Label>服务商</Label>
@@ -470,7 +523,7 @@ function ReportsPageContent() {
 
             <TabsContent value="trends" className="mt-4">
               <div className="flex justify-end mb-3">
-                <Select value={granularity} onValueChange={(v) => setGranularity(v as ReportGranularity)}>
+                <Select value={granularity} onValueChange={(v) => handleGranularityChange(v as ReportGranularity)}>
                   <SelectTrigger className="w-[120px]"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="hour">按小时</SelectItem>
