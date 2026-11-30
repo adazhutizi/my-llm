@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   getDashboardStats,
   getUsageTrend,
@@ -36,19 +37,29 @@ import {
   Database,
   Loader2,
   RefreshCw,
+  ScrollText,
 } from 'lucide-react';
 
 // ── Quota card helper ────────────────────────────────────────────────────
 
 interface QuotaCardItem {
+  id: number;
   name: string;
-  type: string;
+  type: 'user' | 'app' | 'api_key';
   quota: QuotaStatus;
   // User-type cards only: the user's group, shown as a badge next to the name
   // and used by the group filter. undefined for api_key/app cards (no group).
   groupId?: number | null;
   groupName?: string | null;
 }
+
+// 点击配额卡片跳转日志页时预设的过滤字段（跨页「日志」跳转约定：/logs?<field>=<id>，
+// 与 /users→userId、/apps→appId、/api-keys→apiKeyId 行操作同一词表）
+const LOG_FIELD_BY_TYPE: Record<QuotaCardItem['type'], string> = {
+  user: 'userId',
+  app: 'appId',
+  api_key: 'apiKeyId',
+};
 
 function quotaTone(pct: number): { bar: string; text: string } {
   if (pct >= 100) return { bar: 'bg-gradient-to-r from-rose-400 to-rose-500', text: 'text-rose-600' };
@@ -78,7 +89,8 @@ function formatTokens(n: number): string {
   return '0';
 }
 
-function QuotaCard({ name, type, quota, rank, groupName }: QuotaCardItem & { rank: number }) {
+function QuotaCard({ id, name, type, quota, rank, groupName }: QuotaCardItem & { rank: number }) {
+  const router = useRouter();
   const dailyPct = quota.usage.today.percentage ?? 0;
   const monthlyPct = quota.usage.month.percentage ?? 0;
   const dailyTokens = Number(quota.usage.today.tokens);
@@ -93,9 +105,24 @@ function QuotaCard({ name, type, quota, rank, groupName }: QuotaCardItem & { ran
       ? Math.round((lastMonthTokens / quota.limits.monthlyTokens) * 100)
       : 0;
   const lastMonthTone = quotaTone(lastMonthPct);
+  // 整卡可点：跳转日志页并预设该实体的过滤字段（/logs?userId=… / appId=… / apiKeyId=…）
+  const goLogs = () => router.push(`/logs?${LOG_FIELD_BY_TYPE[type]}=${id}`);
 
   return (
-    <Card className="transition-shadow hover:shadow-md">
+    <Card
+      className="group transition-shadow hover:shadow-md cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+      onClick={goLogs}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          goLogs();
+        }
+      }}
+      role="button"
+      tabIndex={0}
+      title={`查看 ${name} 的请求日志`}
+      aria-label={`查看 ${name} 的请求日志`}
+    >
       <CardContent className="p-5 space-y-3">
         <div className="flex items-center justify-between">
           <div className="font-medium truncate flex items-center gap-2">
@@ -112,6 +139,10 @@ function QuotaCard({ name, type, quota, rank, groupName }: QuotaCardItem & { ran
           <Badge variant="secondary" className="text-xs capitalize">
             {type}
           </Badge>
+          <ScrollText
+            className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-60"
+            aria-hidden
+          />
         </div>
 
         <div className="space-y-1">
@@ -154,15 +185,21 @@ function QuotaCard({ name, type, quota, rank, groupName }: QuotaCardItem & { ran
           </p>
         </div>
 
-        <div className="text-xs text-muted-foreground pt-1 border-t">
-          限额：{' '}
-          {quota.limits.dailyTokens
-            ? `日限额：${formatTokens(quota.limits.dailyTokens)} tokens`
-            : '日限额：无限制'}
-          {' / '}
-          {quota.limits.monthlyTokens
-            ? `月限额：${formatTokens(quota.limits.monthlyTokens)} tokens`
-            : '月限额：无限制'}
+        <div className="text-xs text-muted-foreground pt-1 border-t flex items-center justify-between gap-2 flex-wrap">
+          <span>
+            限额：{' '}
+            {quota.limits.dailyTokens
+              ? `日限额：${formatTokens(quota.limits.dailyTokens)} tokens`
+              : '日限额：无限制'}
+            {' / '}
+            {quota.limits.monthlyTokens
+              ? `月限额：${formatTokens(quota.limits.monthlyTokens)} tokens`
+              : '月限额：无限制'}
+          </span>
+          <span className="inline-flex items-center gap-1 shrink-0 text-primary/70">
+            <ScrollText className="h-3 w-3" aria-hidden />
+            查看日志
+          </span>
         </div>
       </CardContent>
     </Card>
@@ -312,7 +349,7 @@ export default function OverviewPage() {
       for (const key of apiKeys) {
         quotaPromises.push(
           getQuotaStatus('api_keys', key.id).then((q) => {
-            quotaItems.push({ name: key.name, type: 'api_key', quota: q });
+            quotaItems.push({ id: key.id, name: key.name, type: 'api_key', quota: q });
           }),
         );
       }
@@ -324,6 +361,7 @@ export default function OverviewPage() {
                 ? groupList.find((g) => g.id === user.groupId)?.name ?? null
                 : null;
             quotaItems.push({
+              id: user.id,
               name: user.username,
               type: 'user',
               quota: q,
@@ -336,7 +374,7 @@ export default function OverviewPage() {
       for (const app of apps) {
         quotaPromises.push(
           getQuotaStatus('apps', app.id).then((q) => {
-            quotaItems.push({ name: app.name, type: 'app', quota: q });
+            quotaItems.push({ id: app.id, name: app.name, type: 'app', quota: q });
           }),
         );
       }
