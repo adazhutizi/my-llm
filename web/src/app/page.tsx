@@ -136,13 +136,15 @@ function QuotaCard({ id, name, type, quota, rank, groupName }: QuotaCardItem & {
               </Badge>
             )}
           </div>
-          <Badge variant="secondary" className="text-xs capitalize">
-            {type}
-          </Badge>
-          <ScrollText
-            className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-60"
-            aria-hidden
-          />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Badge variant="secondary" className="text-xs capitalize">
+              {type}
+            </Badge>
+            <ScrollText
+              className="h-4 w-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-60"
+              aria-hidden
+            />
+          </div>
         </div>
 
         <div className="space-y-1">
@@ -185,21 +187,15 @@ function QuotaCard({ id, name, type, quota, rank, groupName }: QuotaCardItem & {
           </p>
         </div>
 
-        <div className="text-xs text-muted-foreground pt-1 border-t flex items-center justify-between gap-2 flex-wrap">
-          <span>
-            限额：{' '}
-            {quota.limits.dailyTokens
-              ? `日限额：${formatTokens(quota.limits.dailyTokens)} tokens`
-              : '日限额：无限制'}
-            {' / '}
-            {quota.limits.monthlyTokens
-              ? `月限额：${formatTokens(quota.limits.monthlyTokens)} tokens`
-              : '月限额：无限制'}
-          </span>
-          <span className="inline-flex items-center gap-1 shrink-0 text-primary/70">
-            <ScrollText className="h-3 w-3" aria-hidden />
-            查看日志
-          </span>
+        <div className="text-xs text-muted-foreground pt-1 border-t">
+          限额：{' '}
+          {quota.limits.dailyTokens
+            ? `日限额：${formatTokens(quota.limits.dailyTokens)} tokens`
+            : '日限额：无限制'}
+          {' / '}
+          {quota.limits.monthlyTokens
+            ? `月限额：${formatTokens(quota.limits.monthlyTokens)} tokens`
+            : '月限额：无限制'}
         </div>
       </CardContent>
     </Card>
