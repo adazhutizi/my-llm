@@ -137,13 +137,13 @@ function QuotaCard({ id, name, type, quota, rank, groupName }: QuotaCardItem & {
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <Badge variant="secondary" className="text-xs capitalize">
-              {type}
-            </Badge>
             <ScrollText
               className="h-4 w-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-60"
               aria-hidden
             />
+            <Badge variant="secondary" className="text-xs capitalize">
+              {type}
+            </Badge>
           </div>
         </div>
 
