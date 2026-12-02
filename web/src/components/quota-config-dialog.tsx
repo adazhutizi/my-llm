@@ -23,11 +23,13 @@ interface QuotaConfigDialogProps {
   type: 'app' | 'user' | 'api_key';
   id: number;
   label: string;
+  /** 密钥登录（role='user'）只读查看：输入禁用、无保存按钮。 */
+  readOnly?: boolean;
 }
 
 const TYPE_MAP = { app: 'apps', user: 'users', api_key: 'api_keys' } as const;
 
-export function QuotaConfigDialog({ open, onOpenChange, type, id, label }: QuotaConfigDialogProps) {
+export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnly = false }: QuotaConfigDialogProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
@@ -100,7 +102,7 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label }: Quota
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>配额设置</DialogTitle>
+          <DialogTitle>{readOnly ? '配额信息' : '配额设置'}</DialogTitle>
           <DialogDescription>{label}</DialogDescription>
         </DialogHeader>
 
@@ -139,11 +141,11 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label }: Quota
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <Label className="text-xs">RPM（每分钟请求数）</Label>
-                  <Input type="number" min="0" value={form.rpm} onChange={(e) => setForm({ ...form, rpm: e.target.value })} placeholder="不限制" />
+                  <Input type="number" min="0" value={form.rpm} onChange={(e) => setForm({ ...form, rpm: e.target.value })} placeholder="不限制" disabled={readOnly} />
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs">QPS（每秒请求数）</Label>
-                  <Input type="number" min="0" value={form.qps} onChange={(e) => setForm({ ...form, qps: e.target.value })} placeholder="不限制" />
+                  <Input type="number" min="0" value={form.qps} onChange={(e) => setForm({ ...form, qps: e.target.value })} placeholder="不限制" disabled={readOnly} />
                 </div>
               </div>
             </div>
@@ -156,21 +158,23 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label }: Quota
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <Label className="text-xs">每日 Tokens</Label>
-                  <Input type="number" min="0" step="0.1" value={form.dailyTokens} onChange={(e) => setForm({ ...form, dailyTokens: e.target.value })} placeholder="不限制" />
+                  <Input type="number" min="0" step="0.1" value={form.dailyTokens} onChange={(e) => setForm({ ...form, dailyTokens: e.target.value })} placeholder="不限制" disabled={readOnly} />
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs">每月 Tokens</Label>
-                  <Input type="number" min="0" step="0.1" value={form.monthlyTokens} onChange={(e) => setForm({ ...form, monthlyTokens: e.target.value })} placeholder="不限制" />
+                  <Input type="number" min="0" step="0.1" value={form.monthlyTokens} onChange={(e) => setForm({ ...form, monthlyTokens: e.target.value })} placeholder="不限制" disabled={readOnly} />
                 </div>
               </div>
             </div>
 
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-              <Button type="submit" disabled={saving}>
-                {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {saving ? '保存中...' : '保存'}
-              </Button>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{readOnly ? '关闭' : '取消'}</Button>
+              {!readOnly && (
+                <Button type="submit" disabled={saving}>
+                  {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {saving ? '保存中...' : '保存'}
+                </Button>
+              )}
             </DialogFooter>
           </form>
         )}

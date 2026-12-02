@@ -16,6 +16,7 @@ import {
 import { createApiKey, generateApiKey } from '../../services/api-key.js';
 import { ModelPolicySchema } from '../../services/model-policy.js';
 import { isBorrowActive } from '../../services/borrow.js';
+import { scopedUserOwnsKey } from '../../middleware/admin-auth.js';
 import type { AuthContext } from '../../middleware/auth.js';
 
 export const adminApiKeys = new Hono();
@@ -27,14 +28,6 @@ export const adminApiKeys = new Hono();
  */
 function scopedKeyUserId(auth: AuthContext | undefined): number | undefined {
   return auth?.adminRole === 'user' ? auth.userId : undefined;
-}
-
-/** 详情/secret 的归属校验：该密钥不属于此用户 → true（应拒绝，404 不透露存在性）。 */
-function keyNotOwnedByScopedUser(
-  auth: AuthContext | undefined,
-  key: { userId: number | null },
-): boolean {
-  return auth?.adminRole === 'user' && key.userId !== auth.userId;
 }
 
 /**
@@ -154,7 +147,7 @@ adminApiKeys.get('/:id', async (c) => {
     return c.json({ error: 'API key not found' }, 404);
   }
   // 密钥登录只能看自己的密钥配置（越权 id 按 404 处理，不透露存在性）。
-  if (keyNotOwnedByScopedUser(c.get('auth'), key)) {
+  if (!scopedUserOwnsKey(c.get('auth'), key.userId)) {
     return c.json({ error: 'API key not found' }, 404);
   }
 
@@ -162,9 +155,8 @@ adminApiKeys.get('/:id', async (c) => {
 });
 
 // GET /admin/api-keys/:id/secret - reveal full API key
-// 密钥登录（role='user'）被 adminAuthMiddleware 白名单通配回收
-// （USER_DENIED 的 /admin/api-keys/*/secret）——user 会话不发密钥明文，
-// 丢失请找管理员轮换。防御在中间件层；此注释仅说明口径。
+// 密钥登录（role='user'）可查看**自己**密钥的明文（忘钥自助取回）；别人的
+// 按 404 处理。写方法已被 adminAuthMiddleware 的 GET-only 白名单挡掉。
 adminApiKeys.get('/:id/secret', async (c) => {
   const id = Number(c.req.param('id'));
   if (isNaN(id)) {
@@ -173,6 +165,9 @@ adminApiKeys.get('/:id/secret', async (c) => {
 
   const key = await getApiKeyById(id);
   if (!key) {
+    return c.json({ error: 'API key not found' }, 404);
+  }
+  if (!scopedUserOwnsKey(c.get('auth'), key.userId)) {
     return c.json({ error: 'API key not found' }, 404);
   }
 

@@ -9,17 +9,22 @@ import { Context, Next } from 'hono';
 const USER_ALLOWED: { prefix: string; methods?: string[] }[] = [
   { prefix: '/admin/logs' },
   { prefix: '/admin/reports' },
-  // 密钥列表/详情对 user 开放（只读配置：modelPolicy、状态、过期时间等；
-  // select 本身脱敏，不含 keySecret/上游凭证）。GET-only —— 一切写操作
-  // （创建/编辑/撤销/重新生成/借调等）在中间件层即拒。
+  // 密钥列表/详情/明文查看对 user 开放（select 脱敏；/secret 走行级归属
+  // 校验，见 routes/admin/api-keys.ts）。GET-only —— 一切写操作（创建/
+  // 编辑/撤销/重新生成/借调等）在中间件层即拒。
   { prefix: '/admin/api-keys', methods: ['GET'] },
+  // 配额状态（GET /admin/quotas/:type/:id）：user 仅 api_keys 类型 + 归属
+  // 校验（路由内收口）。同前缀的 restore 写端点挂在 /admin/:type/:id/
+  // restore（不同前缀），天然不在白名单。
+  { prefix: '/admin/quotas', methods: ['GET'] },
+  // UA 名单与限流配置查询：user 仅 targetType=api_key + 归属校验（路由内收口）。
+  { prefix: '/admin/ua-policies', methods: ['GET'] },
+  { prefix: '/admin/rate-limits', methods: ['GET'] },
 ];
 
-// 白名单前缀下的个例回收。支持 `*` 匹配任意单段（`/admin/api-keys/*/secret`
-// 覆盖 GET /admin/api-keys/:id/secret 这一「查看密钥明文」端点——user 会话
-// 不发密钥明文，丢失请找管理员轮换）。`/admin/logs/archive` 是管理员运维
-// 操作（触发全库扫描/物理删除），不属于「查看自己的日志」。
-const USER_DENIED = ['/admin/logs/archive', '/admin/api-keys/*/secret'];
+// 白名单前缀下的个例回收。支持 `*` 匹配任意单段。`/admin/logs/archive`
+// 是管理员运维操作（触发全库扫描/物理删除），不属于「查看自己的日志」。
+const USER_DENIED = ['/admin/logs/archive'];
 
 /** Pattern match with `*` = any single path segment. A pattern without `*`
  *  degrades to exact equality. */
@@ -45,10 +50,24 @@ export async function adminAuthMiddleware(c: Context, next: Next) {
           (rule.methods === undefined || rule.methods.includes(c.req.method)),
       );
     if (!allowed) {
-      return c.json({ error: '密钥登录账户仅可查看报表分析、请求日志与自己的密钥' }, 403);
+      return c.json({ error: '密钥登录账户仅可查看自己的报表、日志与密钥配置' }, 403);
     }
   }
   await next();
+}
+
+/**
+ * Ownership gate for role='user' (key login) against an api_keys row: does the
+ * scoped user own this key? Admin tokens always pass (their access is not
+ * ownership-scoped). Callers treat false as 404 — never reveal that the row
+ * exists for someone else.
+ */
+export function scopedUserOwnsKey(
+  auth: { adminRole?: string; userId?: number } | undefined,
+  keyUserId: number | null,
+): boolean {
+  if (auth?.adminRole !== 'user') return true;
+  return keyUserId === auth.userId;
 }
 
 /** Restrict a route to super_admin only (e.g. managing admin accounts). Must

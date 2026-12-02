@@ -12,6 +12,7 @@ import {
   type QuotaTargetType,
 } from '../../services/quota.js';
 import { parseModelPolicy } from '../../services/model-policy.js';
+import { scopedUserOwnsKey } from '../../middleware/admin-auth.js';
 
 export const adminQuotas = new Hono();
 
@@ -95,6 +96,14 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
     return c.json({ error: 'invalid_type', valid: ['api_keys', 'users', 'apps'] }, 400);
   }
 
+  // 密钥登录（role='user'）只读查看自己的密钥配额：users/apps 类型属他人
+  // 数据 → 403；api_keys 类型走行级归属校验（查到 target 后）→ 404。
+  // 管理员 token 不受影响。
+  const auth = c.get('auth');
+  if (auth?.adminRole === 'user' && resolved.type !== 'api_key') {
+    return c.json({ error: '密钥登录账户仅可查看自己密钥的配额' }, 403);
+  }
+
   const db = getDb();
 
   // Load target for status
@@ -105,6 +114,9 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
     .limit(1);
 
   if (!target) {
+    return c.json({ error: 'not_found', type: resolved.type, id }, 404);
+  }
+  if (!scopedUserOwnsKey(auth, (target as typeof apiKeys.$inferSelect).userId ?? null)) {
     return c.json({ error: 'not_found', type: resolved.type, id }, 404);
   }
 

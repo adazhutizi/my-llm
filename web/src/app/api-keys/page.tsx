@@ -365,13 +365,9 @@ export default function ApiKeysPage() {
     {
       key: 'quota',
       header: '今日配额',
-      // 密钥登录不发配额状态请求（/admin/quotas 对其 403），直接显示占位。
-      render: (key: ApiKey) =>
-        isUserViewer ? (
-          <span className="text-xs text-muted-foreground">-</span>
-        ) : (
-          <QuotaIndicator type="api_keys" id={key.id} />
-        ),
+      // 密钥登录可读自己密钥的配额状态（GET /admin/quotas/api_keys/:id 已放行
+      // + 归属校验），指示器照常工作。
+      render: (key: ApiKey) => <QuotaIndicator type="api_keys" id={key.id} />,
     },
     {
       key: 'modelPolicy',
@@ -464,25 +460,23 @@ export default function ApiKeysPage() {
       header: '',
       render: (key: ApiKey) => (
         <div className="flex items-center gap-3">
-          {/* 密钥登录只读：仅保留报表/日志跳转，明文查看与一切写操作隐藏
-              （后端 GET-only + /secret 通配回收，双保险）。 */}
-          {!isUserViewer && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={revealingId === key.id}
-              onClick={(e) => { e.stopPropagation(); handleReveal(key); }}
-            >
-              {revealingId === key.id ? (
-                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
-              ) : revealedKey && revealedKey.id === key.id ? (
-                <EyeOff className="mr-1 h-4 w-4" />
-              ) : (
-                <Eye className="mr-1 h-4 w-4" />
-              )}
-              {revealedKey && revealedKey.id === key.id ? '隐藏' : '查看'}
-            </Button>
-          )}
+          {/* 密钥登录：明文查看自己 + 配额/UA 只读对话框可用；编辑等一切写
+              操作隐藏（后端 GET-only 白名单双保险）。 */}
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={revealingId === key.id}
+            onClick={(e) => { e.stopPropagation(); handleReveal(key); }}
+          >
+            {revealingId === key.id ? (
+              <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+            ) : revealedKey && revealedKey.id === key.id ? (
+              <EyeOff className="mr-1 h-4 w-4" />
+            ) : (
+              <Eye className="mr-1 h-4 w-4" />
+            )}
+            {revealedKey && revealedKey.id === key.id ? '隐藏' : '查看'}
+          </Button>
           {!isUserViewer && (
             <Button
               variant="ghost"
@@ -493,16 +487,14 @@ export default function ApiKeysPage() {
               编辑
             </Button>
           )}
-          {!isUserViewer && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={(e) => { e.stopPropagation(); setQuotaTarget(key); }}
-            >
-              <Settings2 className="mr-1 h-4 w-4" />
-              配额
-            </Button>
-          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={(e) => { e.stopPropagation(); setQuotaTarget(key); }}
+          >
+            <Settings2 className="mr-1 h-4 w-4" />
+            配额
+          </Button>
           {!isUserViewer && key.mode !== 'dedicated' && (
             <Button
               variant="ghost"
@@ -524,16 +516,14 @@ export default function ApiKeysPage() {
               {key.borrow?.active ? '借调中' : key.borrow?.scheduled ? '已预约' : '借调'}
             </Button>
           )}
-          {!isUserViewer && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={(e) => { e.stopPropagation(); setUaTarget(key); }}
-            >
-              <ShieldBan className="mr-1 h-4 w-4" />
-              UA 名单
-            </Button>
-          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={(e) => { e.stopPropagation(); setUaTarget(key); }}
+          >
+            <ShieldBan className="mr-1 h-4 w-4" />
+            UA 名单
+          </Button>
           <Button
             variant="ghost"
             size="sm"
@@ -862,6 +852,7 @@ export default function ApiKeysPage() {
             type="api_key"
             id={quotaTarget.id}
             label={`API 密钥: ${quotaTarget.name} (#${quotaTarget.id})`}
+            readOnly={isUserViewer}
           />
         )}
 
@@ -883,6 +874,7 @@ export default function ApiKeysPage() {
             type="api_key"
             id={uaTarget.id}
             label={`API 密钥: ${uaTarget.name} (#${uaTarget.id})`}
+            readOnly={isUserViewer}
           />
         )}
 

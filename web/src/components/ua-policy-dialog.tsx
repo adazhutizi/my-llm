@@ -29,6 +29,8 @@ interface UaPolicyDialogProps {
   /** Undefined for the global level. */
   id?: number;
   label: string;
+  /** 密钥登录（role='user'）只读查看：控件禁用、无保存/清除按钮。 */
+  readOnly?: boolean;
 }
 
 // '__unset__' sentinel keeps the Select always populated while meaning
@@ -43,7 +45,7 @@ const MAX_PATTERN_COUNT = 100;
  * page passes type='global'; users/apps/api-keys pages pass the entity's
  * type+id). Semantics are STACKED — see the description text below.
  */
-export function UaPolicyDialog({ open, onOpenChange, type, id, label }: UaPolicyDialogProps) {
+export function UaPolicyDialog({ open, onOpenChange, type, id, label, readOnly = false }: UaPolicyDialogProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [mode, setMode] = useState<string>(MODE_UNSET);
@@ -168,7 +170,7 @@ export function UaPolicyDialog({ open, onOpenChange, type, id, label }: UaPolicy
           <form onSubmit={handleSave} className="space-y-4">
             <div className="space-y-1">
               <Label className="text-xs">名单模式</Label>
-              <Select value={mode} onValueChange={setMode}>
+              <Select value={mode} onValueChange={setMode} disabled={readOnly}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -192,6 +194,7 @@ export function UaPolicyDialog({ open, onOpenChange, type, id, label }: UaPolicy
                   value={patternsText}
                   onChange={(e) => setPatternsText(e.target.value)}
                   placeholder={'^curl\npython-requests\n^(my-app)/'}
+                  disabled={readOnly}
                 />
                 <p className="text-xs text-muted-foreground">
                   每条 ≤{MAX_PATTERN_LENGTH} 字符、最多 {MAX_PATTERN_COUNT} 条;{'^$'}
@@ -202,18 +205,20 @@ export function UaPolicyDialog({ open, onOpenChange, type, id, label }: UaPolicy
             )}
 
             <DialogFooter className="sm:justify-between">
-              {hadPolicy ? (
+              {!readOnly && hadPolicy ? (
                 <Button type="button" variant="outline" onClick={handleClear} disabled={saving}>
                   <Trash2 className="mr-2 h-4 w-4" />
                   清除限制
                 </Button>
               ) : <span />}
               <div className="flex gap-2">
-                <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-                <Button type="submit" disabled={saving}>
-                  {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  {saving ? '保存中...' : '保存'}
-                </Button>
+                <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{readOnly ? '关闭' : '取消'}</Button>
+                {!readOnly && (
+                  <Button type="submit" disabled={saving}>
+                    {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                    {saving ? '保存中...' : '保存'}
+                  </Button>
+                )}
               </div>
             </DialogFooter>
           </form>

@@ -1,16 +1,34 @@
 import { Hono } from 'hono';
 import { getDb } from '../../db/index.js';
-import { rateLimits } from '../../db/schema.js';
+import { apiKeys, rateLimits } from '../../db/schema.js';
 import { eq, and, sql, type SQL } from 'drizzle-orm';
 import { invalidateRateLimitConfig } from '../../services/quota-cache.js';
+import { scopedUserOwnsKey } from '../../middleware/admin-auth.js';
 
 export const adminRateLimits = new Hono();
 
 // GET /admin/rate-limits - query rate limit config
+// 密钥登录（role='user'）只读：仅允许 targetType=api_key 且归属自己的密钥
+// （配额对话框带两者查询）；其余一律拒绝。管理员不受影响。同 ua-policies。
 adminRateLimits.get('/', async (c) => {
   const db = getDb();
   const targetType = c.req.query('targetType') as 'global' | 'app' | 'user' | 'api_key' | undefined;
   const targetId = c.req.query('targetId') ? Number(c.req.query('targetId')) : undefined;
+
+  const auth = c.get('auth');
+  if (auth?.adminRole === 'user') {
+    if (targetType !== 'api_key' || targetId === undefined || !Number.isInteger(targetId)) {
+      return c.json({ error: '密钥登录账户仅可查看自己密钥的限流配置' }, 403);
+    }
+    const [key] = await db
+      .select({ userId: apiKeys.userId })
+      .from(apiKeys)
+      .where(eq(apiKeys.id, targetId))
+      .limit(1);
+    if (!scopedUserOwnsKey(auth, key?.userId ?? null)) {
+      return c.json({ error: 'not_found' }, 404);
+    }
+  }
 
   const conditions: SQL[] = [];
   if (targetType) {

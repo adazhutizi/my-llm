@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '../../db/index.js';
-import { uaPolicies } from '../../db/schema.js';
+import { apiKeys, uaPolicies } from '../../db/schema.js';
 import {
   UaPolicySchema,
   checkUaPatternSafety,
   invalidateUaPolicyConfig,
   type UaTargetType,
 } from '../../services/ua-policy.js';
+import { scopedUserOwnsKey } from '../../middleware/admin-auth.js';
 
 export const adminUaPolicies = new Hono();
 
@@ -22,10 +23,28 @@ function targetCondition(targetType: UaTargetType, targetId: number | null) {
 }
 
 // GET /admin/ua-policies - list policies, optionally filtered by targetType/targetId
+// 密钥登录（role='user'）只读：仅允许 targetType=api_key 且归属自己的密钥
+// （前端 UA 名单对话框总是带两者查询）；无过滤全量列表、global/user/app 级、
+// 别人的密钥一律拒绝。管理员不受影响。
 adminUaPolicies.get('/', async (c) => {
   const db = getDb();
   const targetType = c.req.query('targetType') as UaTargetType | undefined;
   const targetId = c.req.query('targetId') ? Number(c.req.query('targetId')) : undefined;
+
+  const auth = c.get('auth');
+  if (auth?.adminRole === 'user') {
+    if (targetType !== 'api_key' || targetId === undefined || !Number.isInteger(targetId)) {
+      return c.json({ error: '密钥登录账户仅可查看自己密钥的 UA 名单' }, 403);
+    }
+    const [key] = await db
+      .select({ userId: apiKeys.userId })
+      .from(apiKeys)
+      .where(eq(apiKeys.id, targetId))
+      .limit(1);
+    if (!scopedUserOwnsKey(auth, key?.userId ?? null)) {
+      return c.json({ error: 'not_found' }, 404);
+    }
+  }
 
   const conditions = [];
   if (targetType) conditions.push(eq(uaPolicies.targetType, targetType));
