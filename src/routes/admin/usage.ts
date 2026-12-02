@@ -12,6 +12,18 @@ import {
 
 export const adminUsage = new Hono();
 
+/**
+ * 分组管理员的范围注入（仅概览页放行的 /overview、/trends 两端点调用）：
+ * 聚合统计强制限定在辖组成员身上（usage_records.user_id ∈ 成员子查询），
+ * 与客户端其余过滤 AND 交集。密钥登录 user 进不了这两个端点（白名单
+ * roles 限定），管理员 token 不注入、行为不变。
+ */
+function scopedGroupIds(
+  auth: { adminRole?: string; adminGroupIds?: number[] } | undefined,
+): number[] | undefined {
+  return auth?.adminRole === 'group_admin' ? (auth.adminGroupIds ?? []) : undefined;
+}
+
 // GET /admin/usage/overview - aggregated stats
 adminUsage.get('/overview', async (c) => {
   const startDate = c.req.query('startDate') ? new Date(c.req.query('startDate')!) : undefined;
@@ -20,7 +32,14 @@ adminUsage.get('/overview', async (c) => {
   const appId = c.req.query('appId') ? Number(c.req.query('appId')) : undefined;
   const userId = c.req.query('userId') ? Number(c.req.query('userId')) : undefined;
 
-  const overview = await getUsageOverview({ startDate, endDate, apiKeyId, appId, userId });
+  const overview = await getUsageOverview({
+    startDate,
+    endDate,
+    apiKeyId,
+    appId,
+    userId,
+    groupIds: scopedGroupIds(c.get('auth')),
+  });
   return c.json({ data: overview });
 });
 
@@ -91,6 +110,7 @@ adminUsage.get('/trends', async (c) => {
     apiKeyId,
     appId,
     userId,
+    groupIds: scopedGroupIds(c.get('auth')),
   });
   return c.json({ data: items });
 });

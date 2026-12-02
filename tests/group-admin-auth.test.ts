@@ -154,6 +154,28 @@ vi.mock('../src/db/repositories/reports.js', () => ({
   getReportByStatus: vi.fn(async () => []),
 }));
 
+// 概览页数据源（分组管理员视角）：usage 聚合 / 用户列表 / 分组列表——
+// 注入语义用 mock 断言（不落库）；user-groups 保留 deleteUserGroup 真实
+// 实现（事务清理组用 getDb mock 断言）。
+vi.mock('../src/db/repositories/usage.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/db/repositories/usage.js')>();
+  return {
+    ...actual,
+    getUsageOverview: vi.fn(async () => ({})),
+    getUsageTrends: vi.fn(async () => []),
+  };
+});
+
+vi.mock('../src/db/repositories/users.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/db/repositories/users.js')>();
+  return { ...actual, listUsers: vi.fn(async () => ({ items: [], total: 0 })) };
+});
+
+vi.mock('../src/db/repositories/user-groups.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/db/repositories/user-groups.js')>();
+  return { ...actual, listUserGroups: vi.fn(async () => []) };
+});
+
 // admin-auth 服务：verifyPassword/verifyJwtToken 用真实实现（登录/JWT 契约），
 // 管理员 CRUD mock（admins 路由测试断言透传语义，不落库）。missingGroupIds
 // 默认「全部存在」，个别用例改写行为模拟分组不存在。
@@ -180,6 +202,9 @@ import { adminQuotas } from '../src/routes/admin/quotas.js';
 import { adminUaPolicies } from '../src/routes/admin/ua-policies.js';
 import { adminRateLimits } from '../src/routes/admin/rate-limits.js';
 import { adminAdmins } from '../src/routes/admin/admins.js';
+import { adminUsage } from '../src/routes/admin/usage.js';
+import { adminUsers as adminUsersRoute } from '../src/routes/admin/users.js';
+import { adminUserGroups } from '../src/routes/admin/user-groups.js';
 import { adminAuthMiddleware, superAdminGuard } from '../src/middleware/admin-auth.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import type { AuthContext } from '../src/middleware/auth.js';
@@ -191,6 +216,9 @@ import {
 } from '../src/db/repositories/logs.js';
 import { listApiKeys, getApiKeyById, getApiKeySecret } from '../src/db/repositories/api-keys.js';
 import { getReportOverview, getReportTrends } from '../src/db/repositories/reports.js';
+import { getUsageOverview, getUsageTrends } from '../src/db/repositories/usage.js';
+import { listUsers } from '../src/db/repositories/users.js';
+import { listUserGroups } from '../src/db/repositories/user-groups.js';
 import {
   getAdminById,
   createAdmin,
@@ -208,6 +236,10 @@ const mockedGetApiKeyById = vi.mocked(getApiKeyById);
 const mockedGetApiKeySecret = vi.mocked(getApiKeySecret);
 const mockedGetReportOverview = vi.mocked(getReportOverview);
 const mockedGetReportTrends = vi.mocked(getReportTrends);
+const mockedGetUsageOverview = vi.mocked(getUsageOverview);
+const mockedGetUsageTrends = vi.mocked(getUsageTrends);
+const mockedListUsers = vi.mocked(listUsers);
+const mockedListUserGroups = vi.mocked(listUserGroups);
 const mockedGetAdminById = vi.mocked(getAdminById);
 const mockedCreateAdmin = vi.mocked(createAdmin);
 const mockedUpdateAdmin = vi.mocked(updateAdmin);
@@ -385,19 +417,28 @@ describe('adminAuthMiddleware 分组管理员白名单', () => {
     ['/admin/quotas/api_keys/11'],
     ['/admin/ua-policies'],
     ['/admin/rate-limits'],
+    // 概览页数据源（group_admin 专属，roles 限定）
+    ['/admin/usage/overview'],
+    ['/admin/usage/trends'],
+    ['/admin/users'],
+    ['/admin/user-groups'],
   ])('放行 %s（GET）', async (path) => {
     const res = await gateApp().request(path);
     expect(res.status).toBe(200);
   });
 
   it.each([
-    ['/admin/users'],
-    ['/admin/user-groups'],
     ['/admin/settings'],
     ['/admin/analysis/chat'],
     ['/admin/admins'],
     ['/admin/logs/archive'],
     ['/admin/logsfoo'],
+    // /admin/usage 只放行 overview/trends 两个精确端点：其余（by-model 等）
+    // 无 groupIds 收口，按前缀放行会越权泄露非辖组成员数据。
+    ['/admin/usage/by-model'],
+    ['/admin/usage/by-app-user'],
+    // /admin/users/*：详情端点（带用量汇总）不开放，最小放行面。
+    ['/admin/users/5'],
   ])('拒绝 %s', async (path) => {
     const res = await gateApp().request(path);
     expect(res.status).toBe(403);
@@ -411,9 +452,27 @@ describe('adminAuthMiddleware 分组管理员白名单', () => {
     ['DELETE', '/admin/api-keys/11'],
     ['PUT', '/admin/ua-policies'],
     ['POST', '/admin/quotas/api_keys/11/restore'],
+    // 概览数据端点同样 GET-only
+    ['POST', '/admin/users'],
+    ['PATCH', '/admin/user-groups/1'],
+    ['DELETE', '/admin/user-groups/1'],
   ])('只读前缀的写方法拒绝：%s %s', async (method, path) => {
     const res = await gateApp().request(path, { method });
     expect(res.status).toBe(403);
+  });
+
+  it('group_admin 专属端点对密钥登录 user → 403（roles 限定，user 无概览）', async () => {
+    const app = new Hono();
+    app.use('*', async (_c, next) => {
+      _c.set('auth', { mode: 'admin', keyId: 0, adminRole: 'user', userId: 1 } as AuthContext);
+      await next();
+    });
+    app.use('*', adminAuthMiddleware);
+    app.all('*', (c) => c.json({ ok: true }));
+    for (const path of ['/admin/usage/overview', '/admin/usage/trends', '/admin/users', '/admin/user-groups']) {
+      const res = await app.request(path);
+      expect(res.status).toBe(403);
+    }
   });
 
   it('superAdminGuard：分组管理员不可进管理员管理路由', async () => {
@@ -635,17 +694,137 @@ describe('GET /admin/api-keys 分组管理员只读访问', () => {
 
 // ── G. 配额状态（role='group_admin'）──────────────────────────────────────
 
+// ── G2. 概览页数据端点（usage 聚合 / 用户列表 / 分组列表）─────────────────
+
+describe('GET /admin/usage/overview|trends 注入 groupIds（role=group_admin）', () => {
+  const mountUsage = (app: Hono) => app.route('/admin/usage', adminUsage);
+
+  it('overview 注入 groupIds（客户端 userId 原样透传，AND 交集语义）', async () => {
+    const res = await appWith(groupAdminAuth, mountUsage).request('/admin/usage/overview?userId=999');
+    expect(res.status).toBe(200);
+    const filters = mockedGetUsageOverview.mock.calls[0][0];
+    expect(filters.groupIds).toEqual([1, 2]);
+    expect(filters.userId).toBe(999);
+  });
+
+  it('trends 注入 groupIds', async () => {
+    await appWith(groupAdminAuth, mountUsage).request('/admin/usage/trends?granularity=day');
+    expect(mockedGetUsageTrends.mock.calls[0][0].groupIds).toEqual([1, 2]);
+  });
+
+  it('辖组为空（分组全被删）→ 注入空数组（聚合恒空）', async () => {
+    await appWith({ ...groupAdminAuth, adminGroupIds: [] }, mountUsage).request('/admin/usage/overview');
+    expect(mockedGetUsageOverview.mock.calls[0][0].groupIds).toEqual([]);
+  });
+
+  it('管理员 token 不注入（行为不变）', async () => {
+    await appWith({ adminRole: 'admin' as const }, mountUsage).request('/admin/usage/overview');
+    expect(mockedGetUsageOverview.mock.calls[0][0].groupIds).toBeUndefined();
+  });
+});
+
+describe('GET /admin/users 列表注入 groupIds（role=group_admin）', () => {
+  const mountUsers = (app: Hono) => app.route('/admin/users', adminUsersRoute);
+
+  it('注入 groupIds（客户端 search/groupId 原样透传，AND 交集语义）', async () => {
+    const res = await appWith(groupAdminAuth, mountUsers).request('/admin/users?search=张&groupId=3');
+    expect(res.status).toBe(200);
+    // listUsers(pagination, search, groupId, groupIds)
+    const call = mockedListUsers.mock.calls[0];
+    expect(call[3]).toEqual([1, 2]);
+    expect(call[1]).toBe('张');
+    expect(call[2]).toBe(3);
+  });
+
+  it('不传任何参数也注入 groupIds', async () => {
+    await appWith(groupAdminAuth, mountUsers).request('/admin/users');
+    expect(mockedListUsers.mock.calls[0][3]).toEqual([1, 2]);
+  });
+
+  it('辖组为空 → 注入空数组', async () => {
+    await appWith({ ...groupAdminAuth, adminGroupIds: [] }, mountUsers).request('/admin/users');
+    expect(mockedListUsers.mock.calls[0][3]).toEqual([]);
+  });
+
+  it('管理员 token 不注入', async () => {
+    await appWith({ adminRole: 'admin' as const }, mountUsers).request('/admin/users');
+    expect(mockedListUsers.mock.calls[0][3]).toBeUndefined();
+  });
+});
+
+describe('GET /admin/user-groups 过滤为辖管分组（role=group_admin）', () => {
+  const mountGroups = (app: Hono) => app.route('/admin/user-groups', adminUserGroups);
+
+  it('只返回辖管分组（辖外的组三被滤掉）', async () => {
+    mockedListUserGroups.mockResolvedValue([
+      { id: 1, name: '组一', description: null, memberCount: 3, createdAt: new Date(), updatedAt: new Date() },
+      { id: 2, name: '组二', description: null, memberCount: 0, createdAt: new Date(), updatedAt: new Date() },
+      { id: 3, name: '组三', description: null, memberCount: 5, createdAt: new Date(), updatedAt: new Date() },
+    ] as never);
+    const res = await appWith(groupAdminAuth, mountGroups).request('/admin/user-groups');
+    expect(res.status).toBe(200);
+    const { data } = (await res.json()) as { data: { id: number }[] };
+    expect(data.map((g) => g.id)).toEqual([1, 2]);
+  });
+
+  it('辖组为空 → 空列表', async () => {
+    mockedListUserGroups.mockResolvedValue([
+      { id: 3, name: '组三', description: null, memberCount: 5, createdAt: new Date(), updatedAt: new Date() },
+    ] as never);
+    const res = await appWith({ ...groupAdminAuth, adminGroupIds: [] }, mountGroups).request('/admin/user-groups');
+    const { data } = (await res.json()) as { data: unknown[] };
+    expect(data).toEqual([]);
+  });
+
+  it('管理员 token 返回全部分组（不过滤）', async () => {
+    mockedListUserGroups.mockResolvedValue([
+      { id: 3, name: '组三', description: null, memberCount: 5, createdAt: new Date(), updatedAt: new Date() },
+    ] as never);
+    const res = await appWith({ adminRole: 'admin' as const }, mountGroups).request('/admin/user-groups');
+    const { data } = (await res.json()) as { data: unknown[] };
+    expect(data).toHaveLength(1);
+  });
+});
+
 describe('GET /admin/quotas/:type/:id 分组管理员范围校验', () => {
   const mountQuotas = (app: Hono) => app.route('/admin', adminQuotas);
 
-  it('users/apps 类型 → 403（消息含分组管理员）', async () => {
-    const app = appWith(groupAdminAuth, mountQuotas);
-    const users = await app.request('/admin/quotas/users/1');
-    expect(users.status).toBe(403);
-    const apps = await app.request('/admin/quotas/apps/1');
-    expect(apps.status).toBe(403);
-    const body = (await users.json()) as { error: string };
+  it('apps 类型 → 403（消息含分组管理员；应用不属分组成员数据）', async () => {
+    const res = await appWith(groupAdminAuth, mountQuotas).request('/admin/quotas/apps/1');
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: string };
     expect(body.error).toContain('分组管理员');
+  });
+
+  it('密钥登录 user 的 users 类型 → 403（概览配额只对分组管理员开放）', async () => {
+    const rows = tableRows.get(usersTable) ?? [];
+    tableRows.set(usersTable, [rows.find((r) => r.id === 1)!]);
+    const res = await appWith({ adminRole: 'user' as const, userId: 1 }, mountQuotas).request('/admin/quotas/users/1');
+    expect(res.status).toBe(403);
+  });
+
+  it('users 类型：辖组成员 → 200（概览页配额卡片数据源）', async () => {
+    const rows = tableRows.get(usersTable) ?? [];
+    tableRows.set(usersTable, [rows.find((r) => r.id === 1)!]);
+    const res = await appWith(groupAdminAuth, mountQuotas).request('/admin/quotas/users/1');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { type: string; usage: unknown };
+    expect(body.type).toBe('user');
+    expect(body.usage).toBeDefined();
+  });
+
+  it('users 类型：辖外分组成员 → 404（不透露存在性）', async () => {
+    const rows = tableRows.get(usersTable) ?? [];
+    tableRows.set(usersTable, [rows.find((r) => r.id === 2)!]);
+    const res = await appWith(groupAdminAuth, mountQuotas).request('/admin/quotas/users/2');
+    expect(res.status).toBe(404);
+  });
+
+  it('users 类型：无组用户 → 404', async () => {
+    const rows = tableRows.get(usersTable) ?? [];
+    tableRows.set(usersTable, [rows.find((r) => r.id === 3)!]);
+    const res = await appWith(groupAdminAuth, mountQuotas).request('/admin/quotas/users/3');
+    expect(res.status).toBe(404);
   });
 
   it('辖外成员的密钥 → 404', async () => {

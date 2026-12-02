@@ -27,8 +27,17 @@ import {
 import { LogOut, Loader2 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
-const navItems: { href: string; label: string; icon: LucideIcon; superAdminOnly?: boolean; userVisible?: boolean }[] = [
-  { href: '/', label: '概览', icon: ChartIcon },
+const navItems: {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  superAdminOnly?: boolean;
+  userVisible?: boolean;
+  groupAdminVisible?: boolean;
+}[] = [
+  // 概览对分组管理员可见（后端已放行 usage/overview、usage/trends、users、
+  // user-groups 等数据端点并收口到辖组成员）；密钥登录（user）仍无概览。
+  { href: '/', label: '概览', icon: ChartIcon, groupAdminVisible: true },
   { href: '/providers', label: '服务商', icon: ProviderIcon },
   { href: '/users', label: '用户管理', icon: UsersIcon },
   // 受限查看者可见：密钥登录只读自己名下、分组管理员只读所辖分组成员的密钥
@@ -56,6 +65,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   // 受限查看者：密钥登录（role='user'，只读自己）与分组管理员
   // （role='group_admin'，只读所辖分组成员）——可见页面与只读 UI 同口径。
   const isUserViewer = isScopedViewer(user?.role);
+  // 分组管理员额外可见概览页（数据端点已对其放行并收口到辖组成员）。
+  const isGroupAdmin = user?.role === 'group_admin';
 
   // Strip basePath prefix for matching
   const currentPath = pathname.replace(/^\/dashboard/, '') || '/';
@@ -67,20 +78,22 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     }
   }, [isLoading, isAuthenticated, router]);
 
-  // 受限查看者只能打开 /reports、/logs 和 /api-keys——其余页面的数据端点
-  // 对其 403，直接弹回落地页而非报错（与后端路由白名单互为镜像）。
+  // 受限查看者只能打开自己的可见页面——其余页面的数据端点对其 403，直接弹回
+  // 落地页而非报错（与后端路由白名单互为镜像）。分组管理员多一个概览页且
+  // 落地页是 `/`；密钥登录（user）落地 `/reports`。
   useEffect(() => {
     if (isLoading || !isAuthenticated || !isUserViewer) return;
     const allowed =
+      (isGroupAdmin && currentPath === '/') ||
       currentPath === '/reports' ||
       currentPath.startsWith('/reports/') ||
       currentPath.startsWith('/logs') ||
       currentPath.startsWith('/api-keys');
     if (!allowed) {
-      router.replace('/reports');
+      router.replace(isGroupAdmin ? '/' : '/reports');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isLoading, isAuthenticated, isUserViewer, pathname]);
+  }, [isLoading, isAuthenticated, isUserViewer, isGroupAdmin, pathname]);
 
   const currentPage = navItems.find((item) => {
     if (item.href === '/') return currentPath === '/';
@@ -133,8 +146,11 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         <nav className="mt-4 flex-1 space-y-1 px-3">
           {navItems.map((item) => {
             if (item.superAdminOnly && user?.role !== 'super_admin') return null;
-            // 受限查看者：仅展示 userVisible 项（与后端路径白名单同口径）。
-            if (isUserViewer && !item.userVisible) return null;
+            // 受限查看者：仅展示 userVisible 项（与后端路径白名单同口径）；
+            // 分组管理员额外展示 groupAdminVisible 项（概览）。
+            if (isUserViewer && !(item.userVisible || (isGroupAdmin && item.groupAdminVisible))) {
+              return null;
+            }
 
             const isActive = item.href === '/'
               ? currentPath === '/'

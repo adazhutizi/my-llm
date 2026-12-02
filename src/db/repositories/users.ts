@@ -1,6 +1,6 @@
 import { getDb } from '../index.js';
 import { users } from '../schema.js';
-import { eq, like, or, and, sql, count, type SQL } from 'drizzle-orm';
+import { eq, like, or, and, inArray, sql, count, type SQL } from 'drizzle-orm';
 import { likePattern } from './like.js';
 
 export interface Pagination {
@@ -8,7 +8,17 @@ export interface Pagination {
   pageSize: number;
 }
 
-export async function listUsers(pagination: Pagination, search?: string, groupId?: number) {
+export async function listUsers(
+  pagination: Pagination,
+  search?: string,
+  groupId?: number,
+  /**
+   * 分组管理员（role='group_admin'）的范围钉死：只列属于这批分组的用户
+   * （路由强制注入，与 search/groupId AND 交集）。空数组 = 不辖任何组 →
+   * 恒空（drizzle 的 inArray(col, []) 版本相关不可靠，显式短路成 false）。
+   */
+  groupIds?: number[],
+) {
   const db = getDb();
 
   // and() filters out undefined args, so combining the optional search and
@@ -17,7 +27,13 @@ export async function listUsers(pagination: Pagination, search?: string, groupId
     ? or(like(users.username, likePattern(search)), like(users.identifier, likePattern(search)))
     : undefined;
   const groupCond = groupId != null ? eq(users.groupId, groupId) : undefined;
-  const where: SQL | undefined = and(searchCond, groupCond);
+  const groupsCond =
+    groupIds === undefined
+      ? undefined
+      : groupIds.length === 0
+        ? sql`false`
+        : inArray(users.groupId, groupIds);
+  const where: SQL | undefined = and(searchCond, groupCond, groupsCond);
 
   const [totalResult] = await db
     .select({ total: count() })

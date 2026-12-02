@@ -12,6 +12,15 @@ export const adminUserGroups = new Hono();
 // GET /admin/user-groups - list all groups with member counts
 adminUserGroups.get('/', async (c) => {
   const groups = await listUserGroups();
+
+  // 分组管理员只见辖管分组（概览页分组筛选下拉的数据源；分组基数小，JS
+  // 过滤即可）。密钥登录 user 进不了本端点（白名单 roles 限定）。
+  const auth = c.get('auth');
+  if (auth?.adminRole === 'group_admin') {
+    const ids = auth.adminGroupIds ?? [];
+    return c.json({ data: groups.filter((g) => ids.includes(g.id)) });
+  }
+
   return c.json({ data: groups });
 });
 

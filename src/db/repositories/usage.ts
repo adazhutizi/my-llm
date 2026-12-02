@@ -1,8 +1,8 @@
 import { getDb } from '../index.js';
-import { usageRecords, requestLogs, appUsers, features } from '../schema.js';
+import { usageRecords, requestLogs, appUsers, features, users } from '../schema.js';
 import { formatUtcDateTime } from './logs.js';
 import { likePattern } from './like.js';
-import { eq, and, sql, gte, lte, isNotNull, type SQL } from 'drizzle-orm';
+import { eq, and, inArray, sql, gte, lte, isNotNull, type SQL } from 'drizzle-orm';
 
 export interface UsageFilters {
   startDate?: Date;
@@ -10,6 +10,14 @@ export interface UsageFilters {
   apiKeyId?: number;
   appId?: number;
   userId?: number;
+  /**
+   * 分组管理员（role='group_admin'）的范围钉死：聚合只统计属于这批分组的
+   * 用户（users.group_id IN groupIds → usage_records.user_id IN 成员子查询），
+   * 由路由强制注入，与其它过滤条件 AND 交集——传别人的 userId 只会空结果。
+   * **空数组 = 不辖任何组 → 恒空**（与 logs.ts 的 groupIds 同口径：drizzle
+   * 的 inArray(col, []) 生成 `false` 版本相关不可靠，须显式短路）。
+   */
+  groupIds?: number[];
 }
 
 export interface TrendFilters extends UsageFilters {
@@ -32,6 +40,18 @@ function buildDateConditions(filters: UsageFilters): SQL[] {
   }
   if (filters.userId !== undefined) {
     conditions.push(eq(usageRecords.userId, filters.userId));
+  }
+  if (filters.groupIds !== undefined) {
+    // 分组管理员的成员子查询（与 logs.ts buildRequestLogConditions 同构）。
+    // IN (subquery) 天然排除 user_id 为 NULL 的记录（dedicated/admin key 的
+    // 用量不属于任何成员）。空数组显式恒 false（见 UsageFilters.groupIds）。
+    if (filters.groupIds.length === 0) {
+      conditions.push(sql`false`);
+    } else {
+      conditions.push(
+        sql`${usageRecords.userId} IN (SELECT ${users.id} FROM ${users} WHERE ${inArray(users.groupId, filters.groupIds)})`,
+      );
+    }
   }
   return conditions;
 }

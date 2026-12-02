@@ -18,10 +18,17 @@ adminUsers.get('/', async (c) => {
   const groupIdRaw = c.req.query('groupId');
   const groupId = groupIdRaw ? Number(groupIdRaw) : undefined;
 
+  // 分组管理员强制注入 groupIds（概览页配额卡片的用户来源）：只列辖组成员，
+  // 与 search/groupId AND 交集。密钥登录 user 进不了本端点（白名单 roles
+  // 限定），管理员 token 不注入、行为不变。
+  const auth = c.get('auth');
+  const groupIds = auth?.adminRole === 'group_admin' ? (auth.adminGroupIds ?? []) : undefined;
+
   const result = await listUsers(
     { page, pageSize },
     search,
     groupId != null && !Number.isNaN(groupId) ? groupId : undefined,
+    groupIds,
   );
 
   return c.json({

@@ -13,6 +13,7 @@ import {
   getQuotaStatus,
 } from '@/lib/api';
 import type { DashboardStats, UsagePoint, RequestLog, QuotaStatus, UserGroup } from '@/lib/types';
+import { useAuth } from '@/lib/auth';
 import { AppLayout } from '@/components/layout';
 import { StatCard } from '@/components/stat-card';
 import { DataTable } from '@/components/data-table';
@@ -272,6 +273,12 @@ const logColumns = [
 // ── Page component ───────────────────────────────────────────────────────
 
 export default function OverviewPage() {
+  // 分组管理员（group_admin）也用本页：usage/users/user-groups/logs/api-keys
+  // 端点对其放行且已收口到辖组成员；apps 端点不放行（应用不属分组成员数据）
+  // ——下方跳过 apps 相关请求与配额卡片。
+  const { user } = useAuth();
+  const isGroupAdmin = user?.role === 'group_admin';
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -308,7 +315,9 @@ export default function OverviewPage() {
         listLogs({ page: 1, pageSize: 10 }),
         listApiKeys({ page: 1, pageSize: 50 }),
         listUsers({ page: 1, pageSize: 50 }),
-        listApps({ page: 1, pageSize: 50 }),
+        // 分组管理员不发 apps 请求（端点对其 403）；Promise.resolve 占位保持
+        // 下方按索引读取的位置稳定。
+        isGroupAdmin ? Promise.resolve(null) : listApps({ page: 1, pageSize: 50 }),
         listUserGroups(),
       ]);
 
@@ -334,8 +343,10 @@ export default function OverviewPage() {
         results[3].status === 'fulfilled' ? results[3].value.data : [];
       const users =
         results[4].status === 'fulfilled' ? results[4].value.data : [];
+      // group_admin 时为占位 null（apps 请求被跳过）
+      const appsResult = results[5];
       const apps =
-        results[5].status === 'fulfilled' ? results[5].value.data : [];
+        appsResult.status === 'fulfilled' && appsResult.value ? appsResult.value.data : [];
       const groupList =
         results[6].status === 'fulfilled' ? results[6].value : [];
       setGroups(groupList);
@@ -409,7 +420,7 @@ export default function OverviewPage() {
         setRefreshing(false);
       }
     }
-  }, []);
+  }, [isGroupAdmin]);
 
   useEffect(() => {
     load(true);
