@@ -20,7 +20,9 @@ export const users = mysqlTable(
   'users',
   {
     id: bigint('id', { mode: 'number', unsigned: true }).primaryKey().autoincrement(),
-    username: varchar('username', { length: 100 }).notNull().unique(),
+    // username 可重名（同名用户靠 identifier 区分）；identifier 是唯一锚点，
+    // 密钥绑定/展示都走 id。刻意保留 identifier 的 UNIQUE。
+    username: varchar('username', { length: 100 }).notNull(),
     identifier: varchar('identifier', { length: 255 }).notNull().unique(),
     status: mysqlEnum('status', ['active', 'disabled', 'quota_exceeded']).notNull().default('active'),
     // Optional group membership (one user → at most one group). Nullable: NULL

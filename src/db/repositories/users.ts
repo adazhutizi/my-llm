@@ -52,16 +52,25 @@ export async function getUserById(id: number) {
 export async function createUser(data: { username: string; identifier: string; groupId?: number | null }) {
   const db = getDb();
 
-  await db.insert(users).values({
-    username: data.username,
-    identifier: data.identifier,
-    groupId: data.groupId ?? null,
-  });
+  // username 已允许重名（唯一性由 identifier 保证），不能按 username 查回
+  // ——重名时会拿到旧行。$returningId() 直接取本次插入的 autoincrement id
+  // （MySQL 侧就是 insertId），并发创建同名用户也各归各行。
+  const inserted = await db
+    .insert(users)
+    .values({
+      username: data.username,
+      identifier: data.identifier,
+      groupId: data.groupId ?? null,
+    })
+    .$returningId();
+
+  const id = inserted[0]?.id;
+  if (id == null) return null;
 
   const results = await db
     .select()
     .from(users)
-    .where(eq(users.username, data.username))
+    .where(eq(users.id, id))
     .limit(1);
 
   return results[0] ?? null;

@@ -39,20 +39,31 @@ adminUsers.post('/', async (c) => {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
 
-  const username = body.username as string | undefined;
+  // trim 同 user-groups 的 name / 上游凭证口径：粘贴带入的不可见首尾空白会
+  // 让「看似重名的两个标识」实为不同字符串、或反之悄悄撞唯一约束。
+  const username = (body.username as string | undefined)?.trim();
   if (!username) {
     return c.json({ error: 'username is required' }, 400);
   }
 
-  const identifier = body.identifier as string | undefined;
+  const identifier = (body.identifier as string | undefined)?.trim();
   if (!identifier) {
     return c.json({ error: 'identifier is required' }, 400);
   }
 
   // groupId is optional on create; non-number values default to ungrouped (null).
   const groupId = typeof body.groupId === 'number' ? body.groupId : null;
-  const user = await createUser({ username, identifier, groupId });
-  return c.json({ data: user }, 201);
+
+  // username 已允许重名；仍会撞 UNIQUE 的只有 identifier（唯一锚点）。
+  try {
+    const user = await createUser({ username, identifier, groupId });
+    return c.json({ data: user }, 201);
+  } catch (err) {
+    if (err instanceof Error && /Duplicate entry/i.test(err.message)) {
+      return c.json({ error: '用户标识已存在' }, 400);
+    }
+    throw err;
+  }
 });
 
 // GET /admin/users/:id - get user details with usage summary
@@ -91,8 +102,11 @@ adminUsers.patch('/:id', async (c) => {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
 
-  const username = body.username as string | undefined;
-  const identifier = body.identifier as string | undefined;
+  const username = typeof body.username === 'string' ? body.username.trim() : undefined;
+  const identifier = typeof body.identifier === 'string' ? body.identifier.trim() : undefined;
+  if (username === '' || identifier === '') {
+    return c.json({ error: 'username and identifier cannot be empty' }, 400);
+  }
   const status = body.status as 'active' | 'disabled' | undefined;
 
   // groupId tri-state on PATCH: undefined = leave unchanged, null = ungroup,
@@ -101,7 +115,15 @@ adminUsers.patch('/:id', async (c) => {
   if (body.groupId === null) groupId = null;
   else if (typeof body.groupId === 'number') groupId = body.groupId;
 
-  await updateUser(id, { username, identifier, status, groupId });
+  try {
+    await updateUser(id, { username, identifier, status, groupId });
+  } catch (err) {
+    // PATCH 改 identifier 撞已有用户时给出友好提示（默认会变 500）。
+    if (err instanceof Error && /Duplicate entry/i.test(err.message)) {
+      return c.json({ error: '用户标识已存在' }, 400);
+    }
+    throw err;
+  }
 
   const updated = await getUserById(id);
   return c.json({ data: updated });

@@ -221,7 +221,7 @@ export const QUERYABLE_TABLES: readonly TableMeta[] = [
     desc: '网关用户',
     columns: [
       { name: 'id', kind: 'bigint', desc: '行 id' },
-      { name: 'username', kind: 'string', desc: '用户名（唯一）' },
+      { name: 'username', kind: 'string', desc: '用户名（可重名，唯一性由 identifier 保证）' },
       { name: 'identifier', kind: 'string', desc: '用户标识（唯一）' },
       { name: 'status', kind: 'enum', enumValues: ['active', 'disabled', 'quota_exceeded'], desc: '状态' },
       { name: 'group_id', kind: 'bigint', desc: '所属用户组 id，可空' },

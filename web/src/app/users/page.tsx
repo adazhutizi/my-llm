@@ -407,6 +407,7 @@ export default function UsersPage() {
               <div className="space-y-2">
                 <Label>用户名</Label>
                 <Input required value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="用户名" />
+                <p className="text-xs text-muted-foreground">可与其他用户重名，以用户标识区分</p>
               </div>
               <div className="space-y-2">
                 <Label>用户标识</Label>
