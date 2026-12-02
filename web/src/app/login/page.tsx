@@ -7,16 +7,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Loader2 } from 'lucide-react';
-
-type LoginMode = 'admin' | 'key';
 
 export default function LoginPage() {
   const { login, isAuthenticated, isLoading } = useAuth();
   const router = useRouter();
 
-  const [mode, setMode] = useState<LoginMode>('admin');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -35,9 +31,10 @@ export default function LoginPage() {
     setSaving(true);
 
     try {
-      const user = await login(username, password, { loginType: mode });
-      // 密钥登录（role='user'）只能看报表分析与请求日志——概览页等管理端点
-      // 对其 403，直接落到自己的默认页。
+      // 管理员密码与用户密钥共用一个表单：后端按密码是否带网关密钥前缀
+      // （usr_sk_ 等）智能识别。密钥登录（role='user'）只能看报表分析与请求
+      // 日志——概览页等管理端点对其 403，直接落到自己的默认页。
+      const user = await login(username, password);
       router.replace(user.role === 'user' ? '/reports' : '/');
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败，请重试');
@@ -71,93 +68,53 @@ export default function LoginPage() {
           <CardTitle className="text-lg">管理后台登录</CardTitle>
         </CardHeader>
         <CardContent>
-          <Tabs value={mode} onValueChange={(v) => { setMode(v as LoginMode); setError(''); }}>
-            <TabsList className="grid w-full grid-cols-2 mb-4">
-              <TabsTrigger value="admin">管理员</TabsTrigger>
-              <TabsTrigger value="key">用户密钥</TabsTrigger>
-            </TabsList>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="username">用户名 / 用户标识</Label>
+              <Input
+                id="username"
+                type="text"
+                placeholder="管理员用户名，或网关用户的用户标识"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                autoComplete="username"
+                autoFocus
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="password">密码 / API 密钥</Label>
+              <Input
+                id="password"
+                type="password"
+                placeholder="管理员密码，或您名下的任意 API 密钥"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                required
+              />
+              <p className="text-xs text-muted-foreground">
+                自动识别凭证类型：填 API 密钥（usr_sk_ / ded_sk_ 等开头）即以用户身份登录，仅可查看自己的报表分析与请求日志。
+              </p>
+            </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <TabsContent value="admin" className="space-y-4 mt-0">
-                <div className="space-y-2">
-                  <Label htmlFor="username">用户名</Label>
-                  <Input
-                    id="username"
-                    type="text"
-                    placeholder="请输入用户名"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    autoComplete="username"
-                    autoFocus
-                    required
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="password">密码</Label>
-                  <Input
-                    id="password"
-                    type="password"
-                    placeholder="请输入密码"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    autoComplete="current-password"
-                    required
-                  />
-                </div>
-              </TabsContent>
+            {error && (
+              <div className="rounded-md bg-red-50 p-3 text-sm text-red-600">
+                {error}
+              </div>
+            )}
 
-              <TabsContent value="key" className="space-y-4 mt-0">
-                <div className="space-y-2">
-                  <Label htmlFor="identifier">用户标识</Label>
-                  <Input
-                    id="identifier"
-                    type="text"
-                    placeholder="请输入用户标识"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    autoComplete="username"
-                    autoFocus
-                    required
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    用户标识是分配给您的唯一锚点（与用户名不同，不可重名）。
-                  </p>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="apikey">API 密钥</Label>
-                  <Input
-                    id="apikey"
-                    type="password"
-                    placeholder="请输入您名下的任意 API 密钥"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    autoComplete="current-password"
-                    required
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    登录后仅可查看您自己的报表分析与请求日志。
-                  </p>
-                </div>
-              </TabsContent>
-
-              {error && (
-                <div className="rounded-md bg-red-50 p-3 text-sm text-red-600">
-                  {error}
-                </div>
+            <Button type="submit" className="w-full" disabled={saving}>
+              {saving ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  登录中...
+                </>
+              ) : (
+                '登录'
               )}
-
-              <Button type="submit" className="w-full" disabled={saving}>
-                {saving ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    登录中...
-                  </>
-                ) : (
-                  '登录'
-                )}
-              </Button>
-            </form>
-          </Tabs>
+            </Button>
+          </form>
         </CardContent>
       </Card>
     </div>

@@ -35,17 +35,13 @@ export interface AuthUser {
   identifier?: string;
 }
 
-/** loginType='key'：用户标识 + 关联 API 密钥 → role='user' 受限会话。 */
-interface LoginOptions {
-  loginType?: 'admin' | 'key';
-}
-
 interface AuthContextValue {
   user: AuthUser | null;
   token: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (username: string, password: string, opts?: LoginOptions) => Promise<AuthUser>;
+  /** 管理员密码与用户密钥登录共用：后端按密码是否带密钥前缀智能识别。 */
+  login: (username: string, password: string) => Promise<AuthUser>;
   logout: () => void;
 }
 
@@ -86,11 +82,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsLoading(false);
   }, []);
 
-  const login = useCallback(async (username: string, password: string, opts?: LoginOptions) => {
+  const login = useCallback(async (username: string, password: string) => {
     const res = await fetch(`${API_BASE}/admin/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, loginType: opts?.loginType }),
+      body: JSON.stringify({ username, password }),
     });
 
     if (!res.ok) {

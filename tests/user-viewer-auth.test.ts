@@ -3,8 +3,15 @@ import { Hono } from 'hono';
 
 // ── 模块 mock ─────────────────────────────────────────────────────────────
 // 密钥登录验证 = users 表点查 + validateApiKey（明文匹配），全部 mock 掉。
+// detectKeyMode 供登录路由做智能识别（密码是否带密钥前缀），内联真实逻辑。
 vi.mock('../src/services/api-key.js', () => ({
   validateApiKey: vi.fn(),
+  detectKeyMode: (key: string) =>
+    typeof key === 'string'
+      ? ['usr_sk_', 'app_sk_', 'adm_sk_', 'ded_sk_'].find((p) => key.startsWith(p)) != null
+        ? ('user' as const)
+        : null
+      : null,
 }));
 
 // getDb 返回的查询链按 userRows 出行（verifyUserKeyLogin 的 users 点查）。
@@ -182,6 +189,29 @@ describe('POST /admin/auth/login（loginType=key 密钥登录）', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'admin', password: 'whatever' }),
+    });
+    expect(res.status).toBe(401);
+    expect(mockedValidateApiKey).not.toHaveBeenCalled();
+  });
+
+  it('智能识别：不带 loginType 但密码带 usr_sk_ 前缀 → 自动走密钥登录', async () => {
+    const res = await loginApp().request('/admin/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'zhang-san', password: 'usr_sk_auto-detect' }),
+    });
+    expect(res.status).toBe(200);
+    expect(mockedValidateApiKey).toHaveBeenCalledWith('usr_sk_auto-detect');
+    const { data } = (await res.json()) as { data: { user: { role: string } } };
+    expect(data.user.role).toBe('user');
+  });
+
+  it('智能识别：密钥前缀错误的密码按管理员分支处理', async () => {
+    userRows = []; // 管理员分支查无此人 → 401（而非误走密钥登录）
+    const res = await loginApp().request('/admin/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'sk-not-a-gateway-key' }),
     });
     expect(res.status).toBe(401);
     expect(mockedValidateApiKey).not.toHaveBeenCalled();
