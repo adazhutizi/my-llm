@@ -43,9 +43,15 @@ import { ModelPolicyDialog } from '@/components/model-policy-dialog';
 import { UaPolicyDialog } from '@/components/ua-policy-dialog';
 import { BorrowDialog } from '@/components/borrow-dialog';
 import { formatDate, formatDateTime, toBeijingDateTimeLocal } from '@/lib/utils';
+import { useAuth } from '@/lib/auth';
 
 export default function ApiKeysPage() {
   const router = useRouter();
+  // 密钥登录（role='user'）：只读查看自己名下密钥的配置——后端对列表强制
+  // userId、对详情做归属校验、写方法与 /secret 明文端点在中间件层 403。前端
+  // 同口径隐藏创建按钮与全部写操作。
+  const { user } = useAuth();
+  const isUserViewer = user?.role === 'user';
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -359,7 +365,13 @@ export default function ApiKeysPage() {
     {
       key: 'quota',
       header: '今日配额',
-      render: (key: ApiKey) => <QuotaIndicator type="api_keys" id={key.id} />,
+      // 密钥登录不发配额状态请求（/admin/quotas 对其 403），直接显示占位。
+      render: (key: ApiKey) =>
+        isUserViewer ? (
+          <span className="text-xs text-muted-foreground">-</span>
+        ) : (
+          <QuotaIndicator type="api_keys" id={key.id} />
+        ),
     },
     {
       key: 'modelPolicy',
@@ -452,38 +464,46 @@ export default function ApiKeysPage() {
       header: '',
       render: (key: ApiKey) => (
         <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={revealingId === key.id}
-            onClick={(e) => { e.stopPropagation(); handleReveal(key); }}
-          >
-            {revealingId === key.id ? (
-              <Loader2 className="mr-1 h-4 w-4 animate-spin" />
-            ) : revealedKey && revealedKey.id === key.id ? (
-              <EyeOff className="mr-1 h-4 w-4" />
-            ) : (
-              <Eye className="mr-1 h-4 w-4" />
-            )}
-            {revealedKey && revealedKey.id === key.id ? '隐藏' : '查看'}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={(e) => { e.stopPropagation(); openEdit(key); }}
-          >
-            <Pencil className="mr-1 h-4 w-4" />
-            编辑
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={(e) => { e.stopPropagation(); setQuotaTarget(key); }}
-          >
-            <Settings2 className="mr-1 h-4 w-4" />
-            配额
-          </Button>
-          {key.mode !== 'dedicated' && (
+          {/* 密钥登录只读：仅保留报表/日志跳转，明文查看与一切写操作隐藏
+              （后端 GET-only + /secret 通配回收，双保险）。 */}
+          {!isUserViewer && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={revealingId === key.id}
+              onClick={(e) => { e.stopPropagation(); handleReveal(key); }}
+            >
+              {revealingId === key.id ? (
+                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+              ) : revealedKey && revealedKey.id === key.id ? (
+                <EyeOff className="mr-1 h-4 w-4" />
+              ) : (
+                <Eye className="mr-1 h-4 w-4" />
+              )}
+              {revealedKey && revealedKey.id === key.id ? '隐藏' : '查看'}
+            </Button>
+          )}
+          {!isUserViewer && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={(e) => { e.stopPropagation(); openEdit(key); }}
+            >
+              <Pencil className="mr-1 h-4 w-4" />
+              编辑
+            </Button>
+          )}
+          {!isUserViewer && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={(e) => { e.stopPropagation(); setQuotaTarget(key); }}
+            >
+              <Settings2 className="mr-1 h-4 w-4" />
+              配额
+            </Button>
+          )}
+          {!isUserViewer && key.mode !== 'dedicated' && (
             <Button
               variant="ghost"
               size="sm"
@@ -493,7 +513,7 @@ export default function ApiKeysPage() {
               模型
             </Button>
           )}
-          {key.mode === 'dedicated' && (
+          {!isUserViewer && key.mode === 'dedicated' && (
             <Button
               variant="ghost"
               size="sm"
@@ -504,14 +524,16 @@ export default function ApiKeysPage() {
               {key.borrow?.active ? '借调中' : key.borrow?.scheduled ? '已预约' : '借调'}
             </Button>
           )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={(e) => { e.stopPropagation(); setUaTarget(key); }}
-          >
-            <ShieldBan className="mr-1 h-4 w-4" />
-            UA 名单
-          </Button>
+          {!isUserViewer && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={(e) => { e.stopPropagation(); setUaTarget(key); }}
+            >
+              <ShieldBan className="mr-1 h-4 w-4" />
+              UA 名单
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="sm"
@@ -528,7 +550,7 @@ export default function ApiKeysPage() {
             <ScrollText className="mr-1 h-4 w-4" />
             日志
           </Button>
-          {(key.status === 'active' || key.status === 'expired') && (
+          {!isUserViewer && (key.status === 'active' || key.status === 'expired') && (
             <Button
               variant="ghost"
               size="sm"
@@ -538,7 +560,7 @@ export default function ApiKeysPage() {
               撤销
             </Button>
           )}
-          {key.status === 'quota_exceeded' && (
+          {!isUserViewer && key.status === 'quota_exceeded' && (
             <Button
               variant="ghost"
               size="sm"
@@ -548,7 +570,7 @@ export default function ApiKeysPage() {
               恢复
             </Button>
           )}
-          {key.status === 'revoked' && (
+          {!isUserViewer && key.status === 'revoked' && (
             <Button
               variant="ghost"
               size="sm"
@@ -558,7 +580,7 @@ export default function ApiKeysPage() {
               重新生成
             </Button>
           )}
-          {(key.status === 'revoked' || key.status === 'expired') && (
+          {!isUserViewer && (key.status === 'revoked' || key.status === 'expired') && (
             <Button
               variant="ghost"
               size="sm"
@@ -577,7 +599,7 @@ export default function ApiKeysPage() {
     <AppLayout>
       <div className="space-y-6">
         <div className="flex justify-end">
-          <Button onClick={() => setShowCreate(true)}>创建密钥</Button>
+          {!isUserViewer && <Button onClick={() => setShowCreate(true)}>创建密钥</Button>}
         </div>
 
         {error && (

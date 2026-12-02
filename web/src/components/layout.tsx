@@ -31,7 +31,8 @@ const navItems: { href: string; label: string; icon: LucideIcon; superAdminOnly?
   { href: '/', label: '概览', icon: ChartIcon },
   { href: '/providers', label: '服务商', icon: ProviderIcon },
   { href: '/users', label: '用户管理', icon: UsersIcon },
-  { href: '/api-keys', label: 'API 密钥', icon: KeyIcon },
+  // 密钥登录可见：只读查看自己名下密钥的配置（后端强制 userId + GET-only）。
+  { href: '/api-keys', label: 'API 密钥', icon: KeyIcon, userVisible: true },
   { href: '/models', label: '虚拟模型', icon: ModelIcon },
   { href: '/apps', label: '应用管理', icon: AppIcon },
   { href: '/app-users-usage', label: '用户用量', icon: UserChartIcon },
@@ -62,12 +63,16 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     }
   }, [isLoading, isAuthenticated, router]);
 
-  // Key-login users can only open /reports and /logs — every other page's data
-  // endpoints 403 for them, so bounce to their landing page instead of showing
-  // an error screen (mirrors the backend route whitelist).
+  // Key-login users can only open /reports, /logs and /api-keys — every other
+  // page's data endpoints 403 for them, so bounce to their landing page instead
+  // of showing an error screen (mirrors the backend route whitelist).
   useEffect(() => {
     if (isLoading || !isAuthenticated || !isUserViewer) return;
-    const allowed = currentPath === '/reports' || currentPath.startsWith('/reports/') || currentPath.startsWith('/logs');
+    const allowed =
+      currentPath === '/reports' ||
+      currentPath.startsWith('/reports/') ||
+      currentPath.startsWith('/logs') ||
+      currentPath.startsWith('/api-keys');
     if (!allowed) {
       router.replace('/reports');
     }

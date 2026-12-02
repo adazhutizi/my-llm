@@ -16,8 +16,26 @@ import {
 import { createApiKey, generateApiKey } from '../../services/api-key.js';
 import { ModelPolicySchema } from '../../services/model-policy.js';
 import { isBorrowActive } from '../../services/borrow.js';
+import type { AuthContext } from '../../middleware/auth.js';
 
 export const adminApiKeys = new Hono();
+
+/**
+ * 密钥登录（role='user'）时的范围钉死：列表强制 userId=自己（覆盖而非合并
+ * 客户端传参）。管理员 token 返回 undefined，行为不变。select 本身脱敏（不含
+ * keySecret/上游凭证明文），user 只能看到只读配置。
+ */
+function scopedKeyUserId(auth: AuthContext | undefined): number | undefined {
+  return auth?.adminRole === 'user' ? auth.userId : undefined;
+}
+
+/** 详情/secret 的归属校验：该密钥不属于此用户 → true（应拒绝，404 不透露存在性）。 */
+function keyNotOwnedByScopedUser(
+  auth: AuthContext | undefined,
+  key: { userId: number | null },
+): boolean {
+  return auth?.adminRole === 'user' && key.userId !== auth.userId;
+}
 
 /**
  * Validate the modelPolicy key inside a permissions payload. Other
@@ -47,7 +65,9 @@ adminApiKeys.get('/', async (c) => {
   const pageSize = Number(c.req.query('pageSize') ?? 20);
 
   const mode = c.req.query('mode') as 'user' | 'app' | 'admin' | 'dedicated' | undefined;
-  const userId = c.req.query('userId') ? Number(c.req.query('userId')) : undefined;
+  // 密钥登录强制覆盖：scoped 值优先于客户端传参（传别人的 userId 无效）。
+  const userId = scopedKeyUserId(c.get('auth'))
+    ?? (c.req.query('userId') ? Number(c.req.query('userId')) : undefined);
   const groupId = c.req.query('groupId') ? Number(c.req.query('groupId')) : undefined;
   const appId = c.req.query('appId') ? Number(c.req.query('appId')) : undefined;
   const status = c.req.query('status') as 'active' | 'revoked' | 'expired' | 'quota_exceeded' | undefined;
@@ -133,11 +153,18 @@ adminApiKeys.get('/:id', async (c) => {
   if (!key) {
     return c.json({ error: 'API key not found' }, 404);
   }
+  // 密钥登录只能看自己的密钥配置（越权 id 按 404 处理，不透露存在性）。
+  if (keyNotOwnedByScopedUser(c.get('auth'), key)) {
+    return c.json({ error: 'API key not found' }, 404);
+  }
 
   return c.json({ data: key });
 });
 
 // GET /admin/api-keys/:id/secret - reveal full API key
+// 密钥登录（role='user'）被 adminAuthMiddleware 白名单通配回收
+// （USER_DENIED 的 /admin/api-keys/*/secret）——user 会话不发密钥明文，
+// 丢失请找管理员轮换。防御在中间件层；此注释仅说明口径。
 adminApiKeys.get('/:id/secret', async (c) => {
   const id = Number(c.req.param('id'));
   if (isNaN(id)) {

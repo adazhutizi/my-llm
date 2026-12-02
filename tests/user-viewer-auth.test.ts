@@ -51,6 +51,22 @@ vi.mock('../src/services/log-summary.js', () => ({
   getCachedSummary: vi.fn(async () => null),
 }));
 
+// api-keys 仓储（密钥列表/详情路由；只读测试用到的两个给行为，其余占位）。
+vi.mock('../src/db/repositories/api-keys.js', () => ({
+  listApiKeys: vi.fn(),
+  getApiKeyById: vi.fn(),
+  revokeApiKey: vi.fn(),
+  regenerateApiKey: vi.fn(),
+  deleteApiKey: vi.fn(),
+  updateApiKey: vi.fn(),
+  getApiKeySecret: vi.fn(),
+  providerExists: vi.fn(),
+  setApiKeyBorrow: vi.fn(),
+  clearApiKeyBorrow: vi.fn(),
+  getDedicatedCredentialSnapshot: vi.fn(),
+  getProviderDefaultKey: vi.fn(),
+}));
+
 // 报表仓储（断言收到的 filters 即可，聚合逻辑另有 reports.test.ts）。
 vi.mock('../src/db/repositories/reports.js', () => ({
   getReportOverview: vi.fn(async () => ({})),
@@ -63,6 +79,7 @@ vi.mock('../src/db/repositories/reports.js', () => ({
 import { adminAuth } from '../src/routes/admin/auth.js';
 import { adminLogs } from '../src/routes/admin/logs.js';
 import { adminReports } from '../src/routes/admin/reports.js';
+import { adminApiKeys } from '../src/routes/admin/api-keys.js';
 import { adminAuthMiddleware } from '../src/middleware/admin-auth.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import type { AuthContext } from '../src/middleware/auth.js';
@@ -73,6 +90,7 @@ import {
   getRequestLogOwnerId,
   getLogFilterOptions,
 } from '../src/db/repositories/logs.js';
+import { listApiKeys, getApiKeyById, getApiKeySecret } from '../src/db/repositories/api-keys.js';
 import { getReportOverview, getReportTrends } from '../src/db/repositories/reports.js';
 import { getCachedSummary } from '../src/services/log-summary.js';
 
@@ -81,6 +99,9 @@ const mockedListRequestLogs = vi.mocked(listRequestLogs);
 const mockedGetRequestDetail = vi.mocked(getRequestDetail);
 const mockedGetOwner = vi.mocked(getRequestLogOwnerId);
 const mockedGetFilterOptions = vi.mocked(getLogFilterOptions);
+const mockedListApiKeys = vi.mocked(listApiKeys);
+const mockedGetApiKeyById = vi.mocked(getApiKeyById);
+const mockedGetApiKeySecret = vi.mocked(getApiKeySecret);
 const mockedGetReportOverview = vi.mocked(getReportOverview);
 const mockedGetReportTrends = vi.mocked(getReportTrends);
 const mockedGetCachedSummary = vi.mocked(getCachedSummary);
@@ -113,6 +134,9 @@ beforeEach(() => {
   mockedGetOwner.mockResolvedValue(null as never);
   mockedGetFilterOptions.mockResolvedValue({ models: [], providers: [] } as never);
   mockedGetCachedSummary.mockResolvedValue(null as never);
+  mockedListApiKeys.mockResolvedValue({ items: [], total: 0 } as never);
+  mockedGetApiKeyById.mockResolvedValue(null as never);
+  mockedGetApiKeySecret.mockResolvedValue('usr_sk_plaintext' as never);
 });
 
 // ── A. 登录端点 ────────────────────────────────────────────────────────────
@@ -284,23 +308,35 @@ describe('adminAuthMiddleware 密钥登录白名单', () => {
     ['/admin/reports'],
     ['/admin/reports/overview'],
     ['/admin/reports/trends'],
-  ])('user token 放行 %s', async (path) => {
+    ['/admin/api-keys'], // 只读密钥列表（GET-only）
+    ['/admin/api-keys/11'],
+  ])('user token 放行 %s（GET）', async (path) => {
     const res = await gateApp(userAuth).request(path);
     expect(res.status).toBe(200);
   });
 
   it.each([
     ['/admin/users'],
-    ['/admin/api-keys'],
     ['/admin/settings'],
     ['/admin/analysis/chat'],
     ['/admin/quotas/users/1'],
     ['/admin/logs/archive'], // 白名单前缀下的个例回收：运维操作
+    ['/admin/api-keys/11/secret'], // 通配回收：明文端点不发
     ['/admin/logsfoo'], // 前缀串路由不得误放行
     ['/admin/reportsfoo'],
+    ['/admin/api-keysfoo'],
     ['/admin/auth/me'],
   ])('user token 拒绝 %s', async (path) => {
     const res = await gateApp(userAuth).request(path);
+    expect(res.status).toBe(403);
+  });
+
+  it('user token 对 /admin/api-keys 前缀仅 GET 放行（POST 403）', async () => {
+    const res = await gateApp(userAuth).request('/admin/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
     expect(res.status).toBe(403);
   });
 
@@ -455,5 +491,95 @@ describe('报表端点密钥登录强制 userId', () => {
   it('管理员 token 的 userId 过滤原样生效', async () => {
     await reportsApp({ adminRole: 'admin' as const }).request('/admin/reports/overview?userId=999');
     expect(mockedGetReportOverview.mock.calls[0][0].userId).toBe(999);
+  });
+});
+
+// ── F. 密钥列表只读（role='user'）────────────────────────────────────────
+
+describe('GET /admin/api-keys 密钥登录只读访问', () => {
+  function keysApp(auth: Partial<AuthContext>) {
+    const app = new Hono();
+    app.use('*', async (_c, next) => {
+      _c.set('auth', { mode: 'admin', keyId: 0, ...auth } as AuthContext);
+      await next();
+    });
+    app.use('*', adminAuthMiddleware);
+    app.route('/admin/api-keys', adminApiKeys);
+    return app;
+  }
+
+  /** getApiKeyById 的脱敏行形状（只取被读的字段）。 */
+  const keyRow = (userId: number | null) =>
+    ({ id: 11, keyPrefix: 'usr_sk_x', mode: 'user', name: 'K1', status: 'active', userId }) as never;
+
+  it('列表强制 userId=自己（传别人的 userId 被覆盖）', async () => {
+    const res = await keysApp({ adminRole: 'user' as const, userId: 1 }).request(
+      '/admin/api-keys?userId=999',
+    );
+    expect(res.status).toBe(200);
+    expect(mockedListApiKeys).toHaveBeenCalledTimes(1);
+    expect(mockedListApiKeys.mock.calls[0][0].userId).toBe(1);
+  });
+
+  it('自己的密钥详情 → 200', async () => {
+    mockedGetApiKeyById.mockResolvedValue(keyRow(1));
+    const res = await keysApp({ adminRole: 'user' as const, userId: 1 }).request(
+      '/admin/api-keys/11',
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it('别人的密钥详情 → 404（不透露存在性）', async () => {
+    mockedGetApiKeyById.mockResolvedValue(keyRow(999));
+    const res = await keysApp({ adminRole: 'user' as const, userId: 1 }).request(
+      '/admin/api-keys/11',
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it('明文端点 /:id/secret 被通配回收 → 403（不发密钥明文）', async () => {
+    mockedGetApiKeyById.mockResolvedValue(keyRow(1));
+    const res = await keysApp({ adminRole: 'user' as const, userId: 1 }).request(
+      '/admin/api-keys/11/secret',
+    );
+    expect(res.status).toBe(403);
+    expect(mockedGetApiKeySecret).not.toHaveBeenCalled();
+  });
+
+  it('写方法（POST/PATCH/DELETE）一律 403（GET-only 白名单）', async () => {
+    const app = keysApp({ adminRole: 'user' as const, userId: 1 });
+    const post = await app.request('/admin/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'user', userId: 1, name: 'x' }),
+    });
+    expect(post.status).toBe(403);
+    const patch = await app.request('/admin/api-keys/11', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'x' }),
+    });
+    expect(patch.status).toBe(403);
+    const del = await app.request('/admin/api-keys/11', { method: 'DELETE' });
+    expect(del.status).toBe(403);
+    // 借调等子资源写端点同样被挡
+    const borrow = await app.request('/admin/api-keys/11/borrow', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(borrow.status).toBe(403);
+  });
+
+  it('管理员 token 不受影响：明文端点可用、userId 过滤原样', async () => {
+    mockedGetApiKeyById.mockResolvedValue(keyRow(1));
+    const res = await keysApp({ adminRole: 'admin' as const }).request(
+      '/admin/api-keys/11/secret',
+    );
+    expect(res.status).toBe(200);
+    expect(mockedGetApiKeySecret).toHaveBeenCalledWith(11);
+
+    await keysApp({ adminRole: 'admin' as const }).request('/admin/api-keys?userId=999');
+    expect(mockedListApiKeys.mock.calls[0][0].userId).toBe(999);
   });
 });
