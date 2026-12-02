@@ -618,8 +618,10 @@ export default function ApiKeysPage() {
             <SelectContent>
               <SelectItem value="all">全部类型</SelectItem>
               <SelectItem value="user">User</SelectItem>
-              <SelectItem value="app">App</SelectItem>
-              <SelectItem value="admin">Admin</SelectItem>
+              {/* 密钥登录：列表被后端强制 userId=自己，而 app/admin 模式密钥
+                  userId 均为 NULL（属于应用/系统），这两项永远空结果——不下发。 */}
+              {!isUserViewer && <SelectItem value="app">App</SelectItem>}
+              {!isUserViewer && <SelectItem value="admin">Admin</SelectItem>}
               <SelectItem value="dedicated">一对一转发</SelectItem>
             </SelectContent>
           </Select>
