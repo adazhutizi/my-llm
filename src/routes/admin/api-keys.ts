@@ -16,18 +16,26 @@ import {
 import { createApiKey, generateApiKey } from '../../services/api-key.js';
 import { ModelPolicySchema } from '../../services/model-policy.js';
 import { isBorrowActive } from '../../services/borrow.js';
-import { scopedUserOwnsKey } from '../../middleware/admin-auth.js';
+import { scopedViewerOwnsKey } from '../../middleware/admin-auth.js';
 import type { AuthContext } from '../../middleware/auth.js';
 
 export const adminApiKeys = new Hono();
 
 /**
- * 密钥登录（role='user'）时的范围钉死：列表强制 userId=自己（覆盖而非合并
- * 客户端传参）。管理员 token 返回 undefined，行为不变。select 本身脱敏（不含
- * keySecret/上游凭证明文），user 只能看到只读配置。
+ * 受限查看者的密钥列表范围钉死：密钥登录（role='user'）强制 userId=自己
+ * （覆盖而非合并客户端传参）；分组管理员（role='group_admin'）强制
+ * groupIds=辖管分组（**注入**成员子查询，与客户端其它过滤 AND 交集——传别
+ * 人的 userId 只会空结果）。管理员 token 两者均 undefined，行为不变。select
+ * 本身脱敏（不含 keySecret/上游凭证明文），受限查看者只能看到只读配置。
  */
-function scopedKeyUserId(auth: AuthContext | undefined): number | undefined {
-  return auth?.adminRole === 'user' ? auth.userId : undefined;
+function scopedKeyFilters(auth: AuthContext | undefined): {
+  userId?: number;
+  groupIds?: number[];
+} {
+  if (!auth) return {};
+  if (auth.adminRole === 'user') return { userId: auth.userId };
+  if (auth.adminRole === 'group_admin') return { groupIds: auth.adminGroupIds ?? [] };
+  return {};
 }
 
 /**
@@ -58,8 +66,10 @@ adminApiKeys.get('/', async (c) => {
   const pageSize = Number(c.req.query('pageSize') ?? 20);
 
   const mode = c.req.query('mode') as 'user' | 'app' | 'admin' | 'dedicated' | undefined;
-  // 密钥登录强制覆盖：scoped 值优先于客户端传参（传别人的 userId 无效）。
-  const userId = scopedKeyUserId(c.get('auth'))
+  // 受限查看者强制范围（见 scopedKeyFilters）：user 覆盖 userId；group_admin
+  // 注入 groupIds（成员子查询与其余过滤 AND 交集，只能收窄）。
+  const scope = scopedKeyFilters(c.get('auth'));
+  const userId = scope.userId
     ?? (c.req.query('userId') ? Number(c.req.query('userId')) : undefined);
   const groupId = c.req.query('groupId') ? Number(c.req.query('groupId')) : undefined;
   const appId = c.req.query('appId') ? Number(c.req.query('appId')) : undefined;
@@ -67,7 +77,7 @@ adminApiKeys.get('/', async (c) => {
   const search = c.req.query('search')?.trim() || undefined;
 
   const result = await listApiKeys(
-    { mode, userId, groupId, appId, status, search },
+    { mode, userId, groupId, groupIds: scope.groupIds, appId, status, search },
     { page, pageSize },
   );
 
@@ -146,8 +156,9 @@ adminApiKeys.get('/:id', async (c) => {
   if (!key) {
     return c.json({ error: 'API key not found' }, 404);
   }
-  // 密钥登录只能看自己的密钥配置（越权 id 按 404 处理，不透露存在性）。
-  if (!scopedUserOwnsKey(c.get('auth'), key.userId)) {
+  // 受限查看者（密钥登录=自己 / 分组管理员=辖组成员）才能看密钥配置（越权
+  // id 按 404 处理，不透露存在性）。
+  if (!(await scopedViewerOwnsKey(c.get('auth'), key.userId))) {
     return c.json({ error: 'API key not found' }, 404);
   }
 
@@ -155,8 +166,10 @@ adminApiKeys.get('/:id', async (c) => {
 });
 
 // GET /admin/api-keys/:id/secret - reveal full API key
-// 密钥登录（role='user'）可查看**自己**密钥的明文（忘钥自助取回）；别人的
-// 按 404 处理。写方法已被 adminAuthMiddleware 的 GET-only 白名单挡掉。
+// 受限查看者可查看范围内密钥的明文：密钥登录（role='user'）= 自己（忘钥自助
+// 取回）；分组管理员（role='group_admin'）= 辖组成员的密钥（成员自身可看，
+// 管理员同等可见——明文属「成员原本可查看的密钥」范畴）。别人的按 404 处理。
+// 写方法已被 adminAuthMiddleware 的 GET-only 白名单挡掉。
 adminApiKeys.get('/:id/secret', async (c) => {
   const id = Number(c.req.param('id'));
   if (isNaN(id)) {
@@ -167,7 +180,7 @@ adminApiKeys.get('/:id/secret', async (c) => {
   if (!key) {
     return c.json({ error: 'API key not found' }, 404);
   }
-  if (!scopedUserOwnsKey(c.get('auth'), key.userId)) {
+  if (!(await scopedViewerOwnsKey(c.get('auth'), key.userId))) {
     return c.json({ error: 'API key not found' }, 404);
   }
 

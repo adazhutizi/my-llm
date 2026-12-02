@@ -1,5 +1,5 @@
 import { getDb } from '../index.js';
-import { userGroups, users } from '../schema.js';
+import { userGroups, users, adminGroupAssignments } from '../schema.js';
 import { count, eq, sql } from 'drizzle-orm';
 
 export interface UserGroupWithCount {
@@ -85,16 +85,20 @@ export async function updateUserGroup(
 
 /**
  * Delete a group. Members are NOT deleted — their group_id is nulled first
- * (they become ungrouped). Done in a transaction so a failure between the
- * unbind and the delete can't leave members pointing at a group that's about
- * to vanish. There is no DB-level foreign key (project convention: no
- * relations()), so this code is the sole integrity guard.
+ * (they become ungrouped). 分组管理员的分配行（admin_group_assignments）也在
+ * 同一事务删除——留着会让分组管理员的 JWT groupIds 指向已删组（查询按
+ * users.group_id 实时判定本就匹配不到成员，但删行避免悬空引用与误展示）。
+ * Done in a transaction so a failure between the unbind and the delete can't
+ * leave members pointing at a group that's about to vanish. There is no
+ * DB-level foreign key (project convention: no relations()), so this code is
+ * the sole integrity guard.
  */
 export async function deleteUserGroup(id: number) {
   const db = getDb();
 
   await db.transaction(async (tx) => {
     await tx.update(users).set({ groupId: null }).where(eq(users.groupId, id));
+    await tx.delete(adminGroupAssignments).where(eq(adminGroupAssignments.groupId, id));
     await tx.delete(userGroups).where(eq(userGroups.id, id));
   });
 }

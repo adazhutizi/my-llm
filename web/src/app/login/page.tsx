@@ -32,10 +32,11 @@ export default function LoginPage() {
 
     try {
       // 管理员密码与用户密钥共用一个表单：后端按密码是否带网关密钥前缀
-      // （usr_sk_ 等）智能识别。密钥登录（role='user'）只能看报表分析与请求
-      // 日志——概览页等管理端点对其 403，直接落到自己的默认页。
+      // （usr_sk_ 等）智能识别。密钥登录（role='user'）与分组管理员
+      // （role='group_admin'）都是受限查看者——概览页等管理端点对其 403，
+      // 直接落到自己的默认页。
       const user = await login(username, password);
-      router.replace(user.role === 'user' ? '/reports' : '/');
+      router.replace(user.role === 'user' || user.role === 'group_admin' ? '/reports' : '/');
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败，请重试');
     } finally {

@@ -1,8 +1,8 @@
 import bcrypt from 'bcrypt';
 import { sign, verify } from 'hono/jwt';
 import { getDb } from '../db/index.js';
-import { adminUsers, users } from '../db/schema.js';
-import { eq, and, like, sql, count } from 'drizzle-orm';
+import { adminUsers, adminGroupAssignments, userGroups, users } from '../db/schema.js';
+import { eq, and, inArray, notInArray, like, sql, count } from 'drizzle-orm';
 import { formatUtcDateTime } from '../db/repositories/logs.js';
 import { likePattern } from '../db/repositories/like.js';
 import { getConfig } from '../config/index.js';
@@ -20,14 +20,116 @@ function getLogger() {
 export interface AdminUser {
   id: number;
   username: string;
-  role: 'admin' | 'super_admin' | 'user';
+  role: 'admin' | 'super_admin' | 'group_admin' | 'user';
   /** 密钥登录（role='user'）时的网关用户标识（users.identifier，唯一锚点）。 */
   identifier?: string;
+  /** 分组管理员（role='group_admin'）辖管的分组 id 列表（登录时写入 JWT）。 */
+  groupIds?: number[];
 }
 
 export interface LoginResult {
   token: string;
   user: AdminUser;
+}
+
+export type AdminRole = 'admin' | 'super_admin' | 'group_admin';
+
+// ── 分组管理员 ↔ 用户分组 分配（admin_group_assignments）─────────────────────
+// 管理域数据（同 admin_users 不进 query_table 白名单）。分配集合在登录时快照进
+// JWT groupIds claim（无状态）；**成员归属是动态的**——受限路由按 users.group_id
+// IN (分配组) 实时判定，用户换组即时生效，只有「管理员自己的分配集合」在旧
+// token 到期前可能 stale（与角色降级同一 trade-off，默认 24h）。
+
+/** 某分组管理员当前辖管的分组 id 列表（按 id 升序，稳定入 JWT）。 */
+export async function getAdminGroupIds(adminUserId: number): Promise<number[]> {
+  const db = getDb();
+  const rows = await db
+    .select({ groupId: adminGroupAssignments.groupId })
+    .from(adminGroupAssignments)
+    .where(eq(adminGroupAssignments.adminUserId, adminUserId))
+    .orderBy(adminGroupAssignments.groupId);
+  return rows.map((r) => r.groupId);
+}
+
+/** 批量取多个管理员的分组分配（列表页一次附加，免 N+1 点查）。 */
+export async function getGroupIdsForAdmins(
+  adminUserIds: number[],
+): Promise<Map<number, number[]>> {
+  const map = new Map<number, number[]>();
+  if (adminUserIds.length === 0) return map;
+  const db = getDb();
+  const rows = await db
+    .select({
+      adminUserId: adminGroupAssignments.adminUserId,
+      groupId: adminGroupAssignments.groupId,
+    })
+    .from(adminGroupAssignments)
+    .where(inArray(adminGroupAssignments.adminUserId, adminUserIds));
+  for (const row of rows) {
+    const list = map.get(row.adminUserId) ?? [];
+    list.push(row.groupId);
+    map.set(row.adminUserId, list);
+  }
+  return map;
+}
+
+/** 校验分组 id 全部存在，返回缺失的 id（空数组 = 全部存在）。路由层前置校验用。 */
+export async function missingGroupIds(groupIds: number[]): Promise<number[]> {
+  const unique = [...new Set(groupIds)];
+  if (unique.length === 0) return [];
+  const db = getDb();
+  const rows = await db
+    .select({ id: userGroups.id })
+    .from(userGroups)
+    .where(inArray(userGroups.id, unique));
+  const found = new Set(rows.map((r) => r.id));
+  return unique.filter((id) => !found.has(id));
+}
+
+/**
+ * 替换式写入某管理员的分组分配（全量覆盖语义，与 permissions 整体替换一致）。
+ * 校验全部分组 id 存在（防拼错 id 静默落空——分配不存在的组 = 管理员永远看
+ * 不到该组，属管理意图丢失），不存在即 throw（路由转 400）。路由层已有前置
+ * 校验（missingGroupIds），这里是写库前的第二道闸（防绕过路由直接调服务）。
+ */
+export async function replaceAdminGroupAssignments(
+  adminUserId: number,
+  groupIds: number[],
+): Promise<void> {
+  const db = getDb();
+  const unique = [...new Set(groupIds)];
+  if (unique.length > 0) {
+    const missing = await missingGroupIds(unique);
+    if (missing.length > 0) {
+      throw new Error(`分组不存在：${missing.map((id) => `#${id}`).join('、')}`);
+    }
+    await db
+      .insert(adminGroupAssignments)
+      .values(unique.map((groupId) => ({ adminUserId, groupId })))
+      // 幂等兜底：并发替换/重复提交撞 UNIQUE(admin_user_id, group_id) 时按
+      // 「更新 admin_user_id 为自身」吸收（MySQL 无 INSERT IGNORE 的 drizzle
+      // API，等值 SET 是标准无操作 upsert 写法）。
+      .onDuplicateKeyUpdate({ set: { adminUserId } });
+  }
+  // 删除不再属于分配集合的旧行（含 unique 为空 = 清空全部分配）。
+  await db
+    .delete(adminGroupAssignments)
+    .where(
+      and(
+        eq(adminGroupAssignments.adminUserId, adminUserId),
+        ...(unique.length > 0
+          ? [notInArray(adminGroupAssignments.groupId, unique)]
+          : []),
+      ),
+    );
+}
+
+/** 清空某管理员的分组分配（角色降级/转出 group_admin 时调用）。 */
+export async function clearAdminGroupAssignments(adminUserId: number): Promise<void> {
+  const db = getDb();
+  await db
+    .delete(adminGroupAssignments)
+    .where(eq(adminGroupAssignments.adminUserId, adminUserId));
 }
 
 // ── Password verification + JWT issuance ──────────────────────────────────
@@ -60,11 +162,18 @@ export async function verifyPassword(
   const config = getConfig();
   const now = Math.floor(Date.now() / 1000);
 
+  // 分组管理员：分配的分组 id 快照进 JWT groupIds claim（滑动续期 spread
+  // payload 自动保留）。authMiddleware 据此设置 adminGroupIds，受限路由以
+  // users.group_id IN (该集合) 实时判定成员归属（成员换组即时生效；只有分配
+  // 集合本身随 token 生命周期可能 stale，与角色降级同一 trade-off）。
+  const groupIds = user.role === 'group_admin' ? await getAdminGroupIds(user.id) : undefined;
+
   const token = await sign(
     {
       sub: String(user.id),
       username: user.username,
       role: user.role,
+      ...(groupIds ? { groupIds } : {}),
       iat: now,
       exp: now + config.jwt.expiresIn,
     },
@@ -74,7 +183,12 @@ export async function verifyPassword(
 
   return {
     token,
-    user: { id: user.id, username: user.username, role: user.role },
+    user: {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      ...(groupIds ? { groupIds } : {}),
+    },
   };
 }
 
@@ -269,7 +383,36 @@ export async function listAdmins(
     .limit(pagination.pageSize)
     .offset(offset);
 
-  return { items, total: Number(totalResult?.total ?? 0) };
+  // 分组管理员行附上辖管分组（id+名称）——列表一次批量查，免 N+1。
+  const groupMap = await getGroupIdsForAdmins(items.map((i) => i.id));
+  const groupNames = await getGroupNamesByIds([...new Set([...groupMap.values()].flat())]);
+  const withGroups = items.map((item) => ({
+    ...item,
+    ...(item.role === 'group_admin'
+      ? {
+          groupIds: groupMap.get(item.id) ?? [],
+          groups: (groupMap.get(item.id) ?? []).map((gid) => ({
+            id: gid,
+            name: groupNames.get(gid) ?? `#${gid}`,
+          })),
+        }
+      : {}),
+  }));
+
+  return { items: withGroups, total: Number(totalResult?.total ?? 0) };
+}
+
+/** 批量取分组名称（列表/详情附加展示用）。 */
+async function getGroupNamesByIds(ids: number[]): Promise<Map<number, string>> {
+  const map = new Map<number, string>();
+  if (ids.length === 0) return map;
+  const db = getDb();
+  const rows = await db
+    .select({ id: userGroups.id, name: userGroups.name })
+    .from(userGroups)
+    .where(inArray(userGroups.id, ids));
+  for (const row of rows) map.set(row.id, row.name);
+  return map;
 }
 
 export async function getAdminById(id: number) {
@@ -279,13 +422,23 @@ export async function getAdminById(id: number) {
     .from(adminUsers)
     .where(eq(adminUsers.id, id))
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  if (row.role !== 'group_admin') return row;
+  const groupIds = await getAdminGroupIds(id);
+  const groupNames = await getGroupNamesByIds(groupIds);
+  return {
+    ...row,
+    groupIds,
+    groups: groupIds.map((gid) => ({ id: gid, name: groupNames.get(gid) ?? `#${gid}` })),
+  };
 }
 
 export async function createAdmin(params: {
   username: string;
   password?: string;
-  role: 'admin' | 'super_admin';
+  role: AdminRole;
+  /** role='group_admin' 时的辖管分组（必填非空，路由层已校验）。 */
+  groupIds?: number[];
 }) {
   const db = getDb();
   // Empty/omitted password → generate a random one (returned once to the caller).
@@ -306,25 +459,55 @@ export async function createAdmin(params: {
     throw err;
   }
 
-  const [record] = await db
+  const [inserted] = await db
     .select(adminPublicColumns)
     .from(adminUsers)
     .where(eq(adminUsers.username, params.username))
     .limit(1);
   // Just inserted — must exist.
-  return { record: record!, plainPassword };
+  const record = inserted!;
+
+  if (params.role === 'group_admin' && params.groupIds && params.groupIds.length > 0) {
+    // 分组不存在时 throw（账号已建好但无辖管分组=登录后看不到任何数据；
+    // 路由层前置校验下通常不会到这里，错误浮出交路由转 400 提示）。
+    await replaceAdminGroupAssignments(record.id, params.groupIds);
+  }
+
+  return { record, plainPassword };
 }
 
 export async function updateAdmin(
   id: number,
-  updates: { role?: 'admin' | 'super_admin'; status?: 'active' | 'disabled' },
+  updates: {
+    role?: AdminRole;
+    status?: 'active' | 'disabled';
+    /** 仅 role='group_admin' 有意义：全量替换辖管分组。 */
+    groupIds?: number[];
+  },
 ) {
   const db = getDb();
   const setFields: Record<string, unknown> = {};
   if (updates.role !== undefined) setFields.role = updates.role;
   if (updates.status !== undefined) setFields.status = updates.status;
-  if (Object.keys(setFields).length === 0) return;
-  await db.update(adminUsers).set(setFields).where(eq(adminUsers.id, id));
+  if (Object.keys(setFields).length > 0) {
+    await db.update(adminUsers).set(setFields).where(eq(adminUsers.id, id));
+  }
+
+  // 分组分配维护：转出 group_admin 一律清空（降级/转角色后分配即失去意义，
+  // 留着会在将来再转回时静默复活旧集合）；group_admin 显式带 groupIds 时全量
+  // 替换（不带 = 保持现状，支持只改 status 的部分更新语义）。
+  const [current] = await db
+    .select({ role: adminUsers.role })
+    .from(adminUsers)
+    .where(eq(adminUsers.id, id))
+    .limit(1);
+  if (!current) return;
+
+  if (updates.role !== undefined && updates.role !== 'group_admin') {
+    await clearAdminGroupAssignments(id);
+  } else if (current.role === 'group_admin' && updates.groupIds !== undefined) {
+    await replaceAdminGroupAssignments(id, updates.groupIds);
+  }
 }
 
 export async function resetAdminPassword(id: number): Promise<string> {

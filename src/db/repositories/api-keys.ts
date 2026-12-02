@@ -10,6 +10,13 @@ export interface ListApiKeysFilters {
   mode?: 'user' | 'app' | 'admin' | 'dedicated';
   userId?: number;
   groupId?: number;
+  /**
+   * 分组管理员（role='group_admin'）的范围钉死：限定密钥归属用户属于这批
+   * 分组之一。**空数组 = 不辖任何组 → 恒空结果**。路由强制注入（覆盖语义），
+   * 与其它客户端过滤条件 AND 交集——只能收窄。app/admin/dedicated（无绑定
+   * 用户）天然排除。
+   */
+  groupIds?: number[];
   appId?: number;
   status?: 'active' | 'revoked' | 'expired' | 'quota_exceeded';
   search?: string;
@@ -125,6 +132,23 @@ export async function listApiKeys(
         db.select({ id: users.id }).from(users).where(eq(users.groupId, filters.groupId)),
       ),
     );
+  }
+  // 分组管理员的成员子查询（多组 OR）。空数组显式恒 false——drizzle 的
+  // inArray(col, []) 生成 `false`（版本相关、语义两可），直接短路最稳。
+  if (filters.groupIds !== undefined) {
+    if (filters.groupIds.length === 0) {
+      conditions.push(sql`false`);
+    } else {
+      conditions.push(
+        inArray(
+          apiKeys.userId,
+          db
+            .select({ id: users.id })
+            .from(users)
+            .where(inArray(users.groupId, filters.groupIds)),
+        ),
+      );
+    }
   }
   if (filters.appId !== undefined) {
     conditions.push(eq(apiKeys.appId, filters.appId));

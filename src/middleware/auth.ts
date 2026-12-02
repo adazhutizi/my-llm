@@ -27,9 +27,16 @@ export interface AuthContext {
   authMethod?: 'api_key' | 'jwt';
   adminUserId?: number;
   adminUsername?: string;
-  adminRole?: 'admin' | 'super_admin' | 'user';
+  adminRole?: 'admin' | 'super_admin' | 'group_admin' | 'user';
   /** 密钥登录（role='user'）时的网关用户标识（users.identifier）。 */
   adminIdentifier?: string;
+  /**
+   * 分组管理员（role='group_admin'）辖管的分组 id 列表（登录时快照进 JWT 的
+   * groupIds claim）。受限路由据此把数据范围钉在「这些分组的成员」上——成员
+   * 归属按 users.group_id 实时判定；注意 sub 是 admin_users.id，与 role='user'
+   * 的 sub=users.id 不同源，判定一律走本字段而非 userId。
+   */
+  adminGroupIds?: number[];
   // Dedicated (one-to-one) mode fields
   providerId?: number;
   providerBaseUrl?: string;
@@ -93,7 +100,7 @@ export async function authMiddleware(c: Context, next: Next) {
       return c.json(formatErrorForPath(path, error), 401);
     }
 
-    const jwtRole = payload.role as 'admin' | 'super_admin' | 'user';
+    const jwtRole = payload.role as 'admin' | 'super_admin' | 'group_admin' | 'user';
     c.set('auth', {
       mode: 'admin' as const,
       keyId: 0,
@@ -106,6 +113,11 @@ export async function authMiddleware(c: Context, next: Next) {
       // （语义一致——都是 users 表主键）；logs/reports 路由据此强制覆盖
       // 过滤范围，adminAuthMiddleware 据此做路径白名单。管理员 token 不设。
       ...(jwtRole === 'user' ? { userId: Number(payload.sub) } : {}),
+      // 分组管理员的 role='group_admin' token：sub=admin_users.id（绝不复用
+      // userId——两表 id 空间重叠会误判归属），辖管分组走独立字段。
+      ...(jwtRole === 'group_admin'
+        ? { adminGroupIds: Array.isArray(payload.groupIds) ? (payload.groupIds as number[]) : [] }
+        : {}),
     });
 
     await next();

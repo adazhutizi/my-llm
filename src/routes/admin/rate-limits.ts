@@ -3,29 +3,34 @@ import { getDb } from '../../db/index.js';
 import { apiKeys, rateLimits } from '../../db/schema.js';
 import { eq, and, sql, type SQL } from 'drizzle-orm';
 import { invalidateRateLimitConfig } from '../../services/quota-cache.js';
-import { scopedUserOwnsKey } from '../../middleware/admin-auth.js';
+import { isScopedViewerRole, scopedViewerOwnsKey } from '../../middleware/admin-auth.js';
 
 export const adminRateLimits = new Hono();
 
 // GET /admin/rate-limits - query rate limit config
-// 密钥登录（role='user'）只读：仅允许 targetType=api_key 且归属自己的密钥
-// （配额对话框带两者查询）；其余一律拒绝。管理员不受影响。同 ua-policies。
+// 受限查看者只读：仅允许 targetType=api_key 且归属范围内的密钥（密钥登录=
+// 自己；分组管理员=辖组成员；配额对话框带两者查询）；其余一律拒绝。管理员
+// 不受影响。同 ua-policies。
 adminRateLimits.get('/', async (c) => {
   const db = getDb();
   const targetType = c.req.query('targetType') as 'global' | 'app' | 'user' | 'api_key' | undefined;
   const targetId = c.req.query('targetId') ? Number(c.req.query('targetId')) : undefined;
 
   const auth = c.get('auth');
-  if (auth?.adminRole === 'user') {
+  if (isScopedViewerRole(auth?.adminRole)) {
     if (targetType !== 'api_key' || targetId === undefined || !Number.isInteger(targetId)) {
-      return c.json({ error: '密钥登录账户仅可查看自己密钥的限流配置' }, 403);
+      const hint =
+        auth!.adminRole === 'user'
+          ? '密钥登录账户仅可查看自己密钥的限流配置'
+          : '分组管理员仅可查看所辖分组成员密钥的限流配置';
+      return c.json({ error: hint }, 403);
     }
     const [key] = await db
       .select({ userId: apiKeys.userId })
       .from(apiKeys)
       .where(eq(apiKeys.id, targetId))
       .limit(1);
-    if (!scopedUserOwnsKey(auth, key?.userId ?? null)) {
+    if (!(await scopedViewerOwnsKey(auth, key?.userId ?? null))) {
       return c.json({ error: 'not_found' }, 404);
     }
   }

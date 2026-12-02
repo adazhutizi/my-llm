@@ -1,6 +1,6 @@
 import { getDb } from '../index.js';
 import { requestLogs, requestDetails, users } from '../schema.js';
-import { eq, and, sql, count, inArray, type SQL } from 'drizzle-orm';
+import { eq, and, inArray, sql, count, type SQL } from 'drizzle-orm';
 import { getConfig } from '../../config/index.js';
 import { planArchive } from '../../services/log-dedup.js';
 import { getNumberSetting, SETTING_KEYS } from './settings.js';
@@ -27,6 +27,13 @@ export interface ListRequestLogsFilters {
    * NULL user_id can't belong to any group.
    */
   groupId?: number;
+  /**
+   * 分组管理员（role='group_admin'）的范围钉死：限定用户属于这批分组之一
+   * （多组 OR）。与 groupId 同一子查询形态；**空数组 = 不辖任何组 → 恒空
+   * 结果**（inArray 空集在 drizzle 会产出非法/恒真 SQL，须显式短路成 false）。
+   * 由路由强制注入（覆盖语义），与其它客户端过滤条件 AND 交集——只能收窄。
+   */
+  groupIds?: number[];
   /** Only return rows whose request_details.archived_at IS NULL. */
   hideArchived?: boolean;
 }
@@ -89,6 +96,17 @@ export function buildRequestLogConditions(filters: ListRequestLogsFilters): SQL[
     conditions.push(
       sql`${requestLogs.userId} IN (SELECT ${users.id} FROM ${users} WHERE ${users.groupId} = ${filters.groupId})`,
     );
+  }
+  if (filters.groupIds !== undefined) {
+    // 分组管理员的成员子查询（多组 OR）。空数组必须显式恒 false：drizzle 的
+    // inArray(col, []) 生成 `false`（版本相关、语义上两可），直接短路最稳。
+    if (filters.groupIds.length === 0) {
+      conditions.push(sql`false`);
+    } else {
+      conditions.push(
+        sql`${requestLogs.userId} IN (SELECT ${users.id} FROM ${users} WHERE ${inArray(users.groupId, filters.groupIds)})`,
+      );
+    }
   }
   if (filters.model) {
     conditions.push(eq(requestLogs.model, filters.model));

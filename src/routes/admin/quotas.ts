@@ -12,7 +12,7 @@ import {
   type QuotaTargetType,
 } from '../../services/quota.js';
 import { parseModelPolicy } from '../../services/model-policy.js';
-import { scopedUserOwnsKey } from '../../middleware/admin-auth.js';
+import { isScopedViewerRole, scopedViewerOwnsKey } from '../../middleware/admin-auth.js';
 
 export const adminQuotas = new Hono();
 
@@ -96,12 +96,16 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
     return c.json({ error: 'invalid_type', valid: ['api_keys', 'users', 'apps'] }, 400);
   }
 
-  // 密钥登录（role='user'）只读查看自己的密钥配额：users/apps 类型属他人
-  // 数据 → 403；api_keys 类型走行级归属校验（查到 target 后）→ 404。
-  // 管理员 token 不受影响。
+  // 受限查看者只读查看范围内密钥的配额（密钥登录=自己 / 分组管理员=辖组
+  // 成员的密钥）：users/apps 类型属范围外数据 → 403；api_keys 类型走行级
+  // 归属校验（查到 target 后）→ 404。管理员 token 不受影响。
   const auth = c.get('auth');
-  if (auth?.adminRole === 'user' && resolved.type !== 'api_key') {
-    return c.json({ error: '密钥登录账户仅可查看自己密钥的配额' }, 403);
+  if (isScopedViewerRole(auth?.adminRole) && resolved.type !== 'api_key') {
+    const hint =
+      auth!.adminRole === 'user'
+        ? '密钥登录账户仅可查看自己密钥的配额'
+        : '分组管理员仅可查看所辖分组成员密钥的配额';
+    return c.json({ error: hint }, 403);
   }
 
   const db = getDb();
@@ -116,7 +120,7 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
   if (!target) {
     return c.json({ error: 'not_found', type: resolved.type, id }, 404);
   }
-  if (!scopedUserOwnsKey(auth, (target as typeof apiKeys.$inferSelect).userId ?? null)) {
+  if (!(await scopedViewerOwnsKey(auth, (target as typeof apiKeys.$inferSelect).userId ?? null))) {
     return c.json({ error: 'not_found', type: resolved.type, id }, 404);
   }
 

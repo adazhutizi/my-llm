@@ -37,7 +37,7 @@ import type {
   UserGroup,
 } from '@/lib/types';
 import { beijingTodayStart, toBeijingDateTimeLocal } from '@/lib/utils';
-import { useAuth } from '@/lib/auth';
+import { useAuth, isScopedViewer } from '@/lib/auth';
 import {
   Loader2,
   Search,
@@ -99,7 +99,7 @@ function ReportsPageContent() {
   // 密钥登录（role='user'）：查询范围被后端强制钉在自己身上，实体过滤器与
   // 实体选项加载全部关闭（选项接口对其 403）。
   const { user } = useAuth();
-  const isUserViewer = user?.role === 'user';
+  const isUserViewer = isScopedViewer(user?.role); // 受限查看者（密钥登录 user / 分组管理员 group_admin），只读口径相同
 
   const [filters, setFilters] = useState({
     model: searchParams.get('model') ?? '',

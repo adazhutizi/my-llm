@@ -302,7 +302,10 @@ export function createAdmin(data: CreateAdminRequest): Promise<AdminUser & { pla
   return fetchUnwrap<AdminUser & { plainPassword?: string }>('/admins', { method: 'POST', body: JSON.stringify(data) });
 }
 
-export function updateAdmin(id: number, data: Partial<Pick<AdminUser, 'role' | 'status'>>): Promise<AdminUser> {
+export function updateAdmin(
+  id: number,
+  data: Partial<Pick<AdminUser, 'role' | 'status'> & { groupIds: number[] }>,
+): Promise<AdminUser> {
   return fetchUnwrap<AdminUser>(`/admins/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 }
 

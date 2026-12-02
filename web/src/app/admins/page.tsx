@@ -32,11 +32,18 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { listAdmins, createAdmin, updateAdmin, resetAdminPassword, deleteAdmin } from '@/lib/api';
-import type { AdminUser } from '@/lib/types';
+import { listAdmins, createAdmin, updateAdmin, resetAdminPassword, deleteAdmin, listUserGroups } from '@/lib/api';
+import type { AdminUser, UserGroup } from '@/lib/types';
 import { useAuth } from '@/lib/auth';
-import { Loader2, Copy, Check, Search, KeyRound, Trash2, UserCog, Ban } from 'lucide-react';
+import { InlineMultiCombobox } from '@/components/inline-multi-combobox';
+import { Loader2, Copy, Check, Search, KeyRound, Trash2, UserCog, Ban, Users } from 'lucide-react';
 import { formatDate } from '@/lib/utils';
+
+const ROLE_LABELS: Record<AdminUser['role'], string> = {
+  admin: '管理员',
+  super_admin: '超级管理员',
+  group_admin: '分组管理员',
+};
 
 export default function AdminsPage() {
   const { user } = useAuth();
@@ -50,8 +57,21 @@ export default function AdminsPage() {
 
   // Create dialog
   const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({ username: '', password: '', role: 'admin' as 'admin' | 'super_admin' });
+  const [form, setForm] = useState({
+    username: '',
+    password: '',
+    role: 'admin' as 'admin' | 'super_admin' | 'group_admin',
+    // role='group_admin' 时的辖管分组（多选，id 字符串形式）。
+    groupIds: [] as string[],
+  });
   const [saving, setSaving] = useState(false);
+  // 分组名单（创建/编辑分组分配对话框共用；超管打开对话框时加载）。
+  const [groups, setGroups] = useState<UserGroup[]>([]);
+
+  // 分组分配编辑（分组管理员行「分组」按钮）：目标行 + 编辑中的选中集合。
+  const [groupTarget, setGroupTarget] = useState<AdminUser | null>(null);
+  const [groupEditIds, setGroupEditIds] = useState<string[]>([]);
+  const [savingGroups, setSavingGroups] = useState(false);
 
   // Credential reveal (shown once after create / reset)
   const [credential, setCredential] = useState<{ title: string; username?: string; password: string } | null>(null);
@@ -87,17 +107,30 @@ export default function AdminsPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  // 创建/编辑分组对话框打开时加载分组名单（懒加载，管理员页打开即拉也可，
+  // 这里保持与其它页一致按需拉取）。
+  useEffect(() => {
+    if (showCreate || groupTarget) {
+      listUserGroups().then(setGroups).catch(() => {});
+    }
+  }, [showCreate, groupTarget]);
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
+    if (form.role === 'group_admin' && form.groupIds.length === 0) {
+      alert('分组管理员必须分配至少一个用户分组');
+      return;
+    }
     setSaving(true);
     try {
       const res = await createAdmin({
         username: form.username,
         password: form.password || undefined,
         role: form.role,
+        ...(form.role === 'group_admin' ? { groupIds: form.groupIds.map(Number) } : {}),
       });
       setShowCreate(false);
-      setForm({ username: '', password: '', role: 'admin' });
+      setForm({ username: '', password: '', role: 'admin', groupIds: [] });
       setCredential({
         title: '管理员已创建',
         username: res.username,
@@ -108,6 +141,25 @@ export default function AdminsPage() {
       alert(err instanceof Error ? err.message : '创建失败');
     } finally {
       setSaving(false);
+    }
+  }
+
+  // 保存分组分配（全量替换语义；至少一个分组——清空请改用「降为管理员」）。
+  async function handleSaveGroups() {
+    if (!groupTarget) return;
+    if (groupEditIds.length === 0) {
+      alert('分组管理员必须分配至少一个用户分组；如需移除分组管理员身份，请使用「降为管理员」');
+      return;
+    }
+    setSavingGroups(true);
+    try {
+      await updateAdmin(groupTarget.id, { groupIds: groupEditIds.map(Number) });
+      setGroupTarget(null);
+      load();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : '保存分组失败');
+    } finally {
+      setSavingGroups(false);
     }
   }
 
@@ -125,7 +177,9 @@ export default function AdminsPage() {
 
   async function handleToggleRole() {
     if (!roleTarget) return;
-    const newRole = roleTarget.role === 'super_admin' ? 'admin' : 'super_admin';
+    // 超管↔管理员互切；分组管理员只能「降为管理员」（后端顺带清空分组分配；
+    // 反向「升为分组管理员」需在创建时指定分组，或由超管另行处理）。
+    const newRole = roleTarget.role === 'admin' ? 'super_admin' : 'admin';
     setBusyId(roleTarget.id);
     try {
       await updateAdmin(roleTarget.id, { role: newRole });
@@ -191,11 +245,31 @@ export default function AdminsPage() {
       key: 'role',
       header: '角色',
       render: (a: AdminUser) => (
-        <span className={`inline-flex items-center rounded-md px-2 py-1 text-xs font-medium ring-1 ring-inset ${
-          a.role === 'super_admin' ? 'bg-purple-50 text-purple-700 ring-purple-600/20' : 'bg-gray-50 text-gray-600 ring-gray-500/20'
-        }`}>
-          {a.role === 'super_admin' ? '超级管理员' : '管理员'}
-        </span>
+        <div>
+          <span className={`inline-flex items-center rounded-md px-2 py-1 text-xs font-medium ring-1 ring-inset ${
+            a.role === 'super_admin'
+              ? 'bg-purple-50 text-purple-700 ring-purple-600/20'
+              : a.role === 'group_admin'
+                ? 'bg-sky-50 text-sky-700 ring-sky-600/20'
+                : 'bg-gray-50 text-gray-600 ring-gray-500/20'
+          }`}>
+            {ROLE_LABELS[a.role]}
+          </span>
+          {/* 分组管理员：附辖管分组名（点名细，折叠 chip 列表） */}
+          {a.role === 'group_admin' && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {(a.groups ?? []).length > 0 ? (
+                (a.groups ?? []).map((g) => (
+                  <span key={g.id} className="inline-flex items-center rounded bg-sky-50 px-1.5 py-0.5 text-[11px] text-sky-700 ring-1 ring-inset ring-sky-600/20">
+                    {g.name}
+                  </span>
+                ))
+              ) : (
+                <span className="text-[11px] text-muted-foreground">（未分配分组）</span>
+              )}
+            </div>
+          )}
+        </div>
       ),
     },
     {
@@ -229,6 +303,21 @@ export default function AdminsPage() {
             >
               {a.status === 'active' ? <><Ban className="mr-1 h-4 w-4" />禁用</> : <><Check className="mr-1 h-4 w-4" />启用</>}
             </Button>
+            {a.role === 'group_admin' && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={isSelf || busyId === a.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setGroupEditIds((a.groupIds ?? []).map(String));
+                  setGroupTarget(a);
+                }}
+              >
+                <Users className="mr-1 h-4 w-4" />
+                分组
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -237,7 +326,7 @@ export default function AdminsPage() {
               onClick={(e) => { e.stopPropagation(); setRoleTarget(a); }}
             >
               <UserCog className="mr-1 h-4 w-4" />
-              {a.role === 'super_admin' ? '降为管理员' : '升为超管'}
+              {a.role === 'admin' ? '升为超管' : '降为管理员'}
             </Button>
             <Button
               variant="ghost"
@@ -330,15 +419,34 @@ export default function AdminsPage() {
               </div>
               <div className="space-y-2">
                 <Label>角色</Label>
-                <Select value={form.role} onValueChange={(v) => setForm({ ...form, role: v as 'admin' | 'super_admin' })}>
+                <Select value={form.role} onValueChange={(v) => setForm({ ...form, role: v as 'admin' | 'super_admin' | 'group_admin' })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="admin">管理员</SelectItem>
                     <SelectItem value="super_admin">超级管理员</SelectItem>
+                    <SelectItem value="group_admin">分组管理员</SelectItem>
                   </SelectContent>
                 </Select>
-                <p className="text-xs text-muted-foreground">超级管理员可管理其他管理员；普通管理员无法访问本页。</p>
+                <p className="text-xs text-muted-foreground">
+                  超级管理员可管理其他管理员；普通管理员无法访问本页；分组管理员仅可只读查看所辖分组成员的密钥、报表与日志。
+                </p>
               </div>
+              {form.role === 'group_admin' && (
+                <div className="space-y-2">
+                  <Label>辖管分组 *（可多选）</Label>
+                  <InlineMultiCombobox
+                    options={groups.map((g) => ({ value: String(g.id), label: g.name, suffix: `#${g.id}` }))}
+                    values={form.groupIds}
+                    onChange={(values) => setForm({ ...form, groupIds: values })}
+                    placeholder="选择分组..."
+                    searchPlaceholder="搜索分组名..."
+                    emptyText="未找到分组"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    分组管理员登录后可查看这些分组内全体成员名下的 API 密钥（含明文）、报表分析、请求日志与配额，均为只读。
+                  </p>
+                </div>
+              )}
               <div className="space-y-2">
                 <Label>密码（可选）</Label>
                 <Input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="留空自动生成" />
@@ -389,9 +497,12 @@ export default function AdminsPage() {
         <AlertDialog open={!!roleTarget} onOpenChange={() => setRoleTarget(null)}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>{roleTarget?.role === 'super_admin' ? '降为普通管理员' : '升为超级管理员'}</AlertDialogTitle>
+              <AlertDialogTitle>
+                {roleTarget?.role === 'admin' ? '升为超级管理员' : '降为普通管理员'}
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                确定要将 &quot;{roleTarget?.username}&quot; {roleTarget?.role === 'super_admin' ? '降为普通管理员' : '升为超级管理员'}吗？
+                确定要将 &quot;{roleTarget?.username}&quot; {roleTarget?.role === 'admin' ? '升为超级管理员' : '降为普通管理员'}吗？
+                {roleTarget?.role === 'group_admin' ? '降级后将同时清空其辖管分组分配。' : ''}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -400,6 +511,41 @@ export default function AdminsPage() {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+
+        {/* Group assignment editor (group_admin rows) */}
+        <Dialog open={!!groupTarget} onOpenChange={(open) => { if (!open) setGroupTarget(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>编辑辖管分组</DialogTitle>
+              <DialogDescription>
+                调整分组管理员 &quot;{groupTarget?.username}&quot; 可查看的分组（保存后全量替换；其已登录的会话在令牌过期前仍按旧分组集合访问）。
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label>辖管分组 *（可多选）</Label>
+                <InlineMultiCombobox
+                  options={groups.map((g) => ({ value: String(g.id), label: g.name, suffix: `#${g.id}` }))}
+                  values={groupEditIds}
+                  onChange={setGroupEditIds}
+                  placeholder="选择分组..."
+                  searchPlaceholder="搜索分组名..."
+                  emptyText="未找到分组"
+                />
+                <p className="text-xs text-muted-foreground">
+                  至少保留一个分组；如需彻底移除分组管理员身份，请改用「降为管理员」。
+                </p>
+              </div>
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setGroupTarget(null)}>取消</Button>
+                <Button onClick={handleSaveGroups} disabled={savingGroups}>
+                  {savingGroups && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {savingGroups ? '保存中...' : '保存'}
+                </Button>
+              </DialogFooter>
+            </div>
+          </DialogContent>
+        </Dialog>
 
         {/* Reset password confirmation */}
         <AlertDialog open={!!resetTarget} onOpenChange={() => setResetTarget(null)}>

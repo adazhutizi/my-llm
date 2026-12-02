@@ -30,9 +30,20 @@ function decodeJwtExp(token: string): number | null {
 export interface AuthUser {
   id: number;
   username: string;
-  role: 'admin' | 'super_admin' | 'user';
+  role: 'admin' | 'super_admin' | 'group_admin' | 'user';
   /** 密钥登录（role='user'）时的网关用户标识（唯一锚点）。 */
   identifier?: string;
+  /** 分组管理员（role='group_admin'）辖管的分组 id 列表。 */
+  groupIds?: number[];
+}
+
+/**
+ * 受限查看者（与后端 middleware/admin-auth.ts isScopedViewerRole 同口径）：
+ * 密钥登录 user（只读自己）与分组管理员 group_admin（只读所辖分组成员）。
+ * 两者的可见页面与只读 UI 完全一致，仅数据范围不同（后端收口）。
+ */
+export function isScopedViewer(role: string | undefined): boolean {
+  return role === 'user' || role === 'group_admin';
 }
 
 interface AuthContextValue {

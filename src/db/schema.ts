@@ -374,11 +374,15 @@ export const requestDetails = mysqlTable(
 
 // ─── admin_users ──────────────────────────────────────────────────────────────
 
+// role: 'admin' | 'super_admin' | 'group_admin'。group_admin = 分组管理员：
+// 后台受限查看者，仅可只读查看所辖分组（admin_group_assignments 分配，可多组）
+// 全体成员的 API 密钥 / 报表分析 / 请求日志 / 配额等页面，数据范围收口见
+// middleware/admin-auth.ts 与各受限路由（与密钥登录 role='user' 同一套模式）。
 export const adminUsers = mysqlTable('admin_users', {
   id: bigint('id', { mode: 'number', unsigned: true }).primaryKey().autoincrement(),
   username: varchar('username', { length: 100 }).notNull().unique(),
   passwordHash: varchar('password_hash', { length: 255 }).notNull(),
-  role: mysqlEnum('role', ['admin', 'super_admin']).notNull().default('admin'),
+  role: mysqlEnum('role', ['admin', 'super_admin', 'group_admin']).notNull().default('admin'),
   status: mysqlEnum('status', ['active', 'disabled']).notNull().default('active'),
   // See api_keys.expiresAt — nullable; same explicit-NULL history, formerly
   // TIMESTAMP now DATETIME (migration 0005).
@@ -386,6 +390,31 @@ export const adminUsers = mysqlTable('admin_users', {
   createdAt: datetime('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: datetime('updated_at').notNull().default(sql`CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`),
 });
+
+// ─── admin_group_assignments ──────────────────────────────────────────────────
+// 分组管理员（admin_users.role='group_admin'）↔ 用户分组（user_groups）多对多
+// 分配：一个分组管理员可辖一个或多个分组，登录时分组 id 数组写入 JWT 的
+// groupIds claim（无状态，分配变更后旧 token 到期前仍带旧集合——与角色降级
+// 同一 trade-off）。不设 DB 级外键（项目约定），完整性由代码维护：
+// deleteUserGroup() 在同一事务里先删本表相关行再删分组。
+// 本表属管理域数据（同 admin_users 整表），刻意不进 query_table 白名单。
+export const adminGroupAssignments = mysqlTable(
+  'admin_group_assignments',
+  {
+    id: bigint('id', { mode: 'number', unsigned: true }).primaryKey().autoincrement(),
+    adminUserId: bigint('admin_user_id', { mode: 'number', unsigned: true }).notNull(),
+    groupId: bigint('group_id', { mode: 'number', unsigned: true }).notNull(),
+    createdAt: datetime('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    adminGroupUniq: uniqueIndex('idx_admin_group_assignments_pair').on(
+      table.adminUserId,
+      table.groupId,
+    ),
+    adminUserIdx: index('idx_admin_group_assignments_admin').on(table.adminUserId),
+    groupIdx: index('idx_admin_group_assignments_group').on(table.groupId),
+  }),
+);
 
 // ─── system_settings ─────────────────────────────────────────────────────────
 
@@ -424,6 +453,7 @@ export const schema = {
   requestLogs,
   requestDetails,
   adminUsers,
+  adminGroupAssignments,
   systemSettings,
 };
 

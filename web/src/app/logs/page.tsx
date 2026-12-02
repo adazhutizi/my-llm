@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { listLogs, getLogDetail, getLogFilterOptions, listUsers, listApiKeys, listApps, listUserGroups, generateLogSummary } from '@/lib/api';
 import { RequestLog, RequestDetail, User, ApiKey, App, UserGroup, ApiError, LogSummaryMeta } from '@/lib/types';
-import { useAuth } from '@/lib/auth';
+import { useAuth, isScopedViewer } from '@/lib/auth';
 import { Loader2, Filter, ChevronDown, ChevronUp, ChevronLeft, ChevronRight } from 'lucide-react';
 import { formatDateTime, beijingTodayStart, toBeijingDateTimeLocal } from '@/lib/utils';
 import { redactForDisplay, extractImageSrcs } from '@/lib/log-display';
@@ -37,7 +37,7 @@ function LogsPageContent() {
   // 密钥登录（role='user'）：查询范围被后端强制钉在自己身上，实体过滤器与
   // 实体选项加载全部关闭（选项接口对其 403）。
   const { user } = useAuth();
-  const isUserViewer = user?.role === 'user';
+  const isUserViewer = isScopedViewer(user?.role); // 受限查看者（密钥登录 user / 分组管理员 group_admin），只读口径相同
   const defaults = defaultDates();
   const [logs, setLogs] = useState<RequestLog[]>([]);
   const [total, setTotal] = useState(0);

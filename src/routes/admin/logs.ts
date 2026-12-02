@@ -8,27 +8,42 @@ import {
 } from '../../db/repositories/logs.js';
 import { GatewayError } from '../../utils/errors.js';
 import { generateLogSummary, getCachedSummary } from '../../services/log-summary.js';
+import { isScopedViewerRole, userInGroups } from '../../middleware/admin-auth.js';
 import type { AuthContext } from '../../middleware/auth.js';
 
 export const adminLogs = new Hono();
 
 /**
- * 密钥登录（role='user'）时强制把查询范围钉在该用户：覆盖（而非合并）客户端
- * 传入的 userId 过滤，防止换参数越权看别人日志。管理员 token 返回 undefined，
- * 路由行为不变。单一真相源：所有受限端点都经此收口。
+ * 受限查看者的查询范围收口（单一真相源）：
+ * - 密钥登录（role='user'）：强制 userId=自己——覆盖（而非合并）客户端传参，
+ *   防止换参数越权看别人日志。
+ * - 分组管理员（role='group_admin'）：强制 groupIds=辖管分组——**注入而非覆
+ *   盖**客户端传参：成员子查询与其它过滤（userId/apiKeyId/groupId…）AND 交
+ *   集，传别人的 id 只会得到空结果，无法越权。
+ * 管理员 token 两者均 undefined，路由行为不变。
  */
-function scopedUserId(auth: AuthContext | undefined): number | undefined {
-  return auth?.adminRole === 'user' ? auth.userId : undefined;
+function scopedViewerFilters(auth: AuthContext | undefined): {
+  userId?: number;
+  groupIds?: number[];
+} {
+  if (!auth || !isScopedViewerRole(auth.adminRole)) return {};
+  if (auth.adminRole === 'user') return { userId: auth.userId };
+  return { groupIds: auth.adminGroupIds ?? [] };
 }
 
-/** 详情/小结的归属校验：该行不属于此用户（或无主/不存在）→ true（应拒绝）。 */
-async function logNotOwnedByScopedUser(
+/**
+ * 详情/小结的归属校验：该行不属于此查看者的范围（或无主/不存在）→ true
+ * （应拒绝）。分组管理员按日志 owner 的 users.group_id ∈ 辖组实时判定。
+ */
+async function logNotOwnedByScopedViewer(
   auth: AuthContext | undefined,
   requestId: string,
 ): Promise<boolean> {
-  if (auth?.adminRole !== 'user') return false;
+  if (!auth || !isScopedViewerRole(auth.adminRole)) return false;
   const ownerId = await getRequestLogOwnerId(requestId);
-  return ownerId !== auth.userId;
+  if (auth.adminRole === 'user') return ownerId !== auth.userId;
+  if (ownerId == null) return true; // 无主日志（dedicated/admin key）
+  return !(await userInGroups(ownerId, auth.adminGroupIds ?? []));
 }
 
 // GET /admin/logs - query request logs with filters
@@ -38,8 +53,10 @@ adminLogs.get('/', async (c) => {
 
   const apiKeyId = c.req.query('apiKeyId') ? Number(c.req.query('apiKeyId')) : undefined;
   const appId = c.req.query('appId') ? Number(c.req.query('appId')) : undefined;
-  // 密钥登录强制覆盖：scoped 值优先于客户端传参（传别人的 userId 无效）。
-  const userId = scopedUserId(c.get('auth'))
+  // 受限查看者强制范围（见 scopedViewerFilters）：user 覆盖 userId；group_admin
+  // 注入 groupIds（成员子查询与其余过滤 AND 交集，只能收窄）。
+  const scope = scopedViewerFilters(c.get('auth'));
+  const userId = scope.userId
     ?? (c.req.query('userId') ? Number(c.req.query('userId')) : undefined);
   const groupId = c.req.query('groupId') ? Number(c.req.query('groupId')) : undefined;
   const model = c.req.query('model') || undefined;
@@ -54,7 +71,7 @@ adminLogs.get('/', async (c) => {
   const hideArchived = c.req.query('hideArchived') === 'true';
 
   const result = await listRequestLogs(
-    { apiKeyId, appId, userId, groupId, model, provider, statusCode, appUserId, featureId, requestPath, userAgent, startDate, endDate, hideArchived },
+    { apiKeyId, appId, userId, groupId, groupIds: scope.groupIds, model, provider, statusCode, appUserId, featureId, requestPath, userAgent, startDate, endDate, hideArchived },
     { page, pageSize },
   );
 
@@ -98,7 +115,7 @@ adminLogs.post('/:requestId/summary', async (c) => {
     return c.json({ error: 'requestId is required' }, 400);
   }
   // 密钥登录只能给自己的日志生成小结（404 不透露别人 requestId 的存在性）。
-  if (await logNotOwnedByScopedUser(c.get('auth'), requestId)) {
+  if (await logNotOwnedByScopedViewer(c.get('auth'), requestId)) {
     return c.json({ error: 'Request not found' }, 404);
   }
   let body: { force?: boolean } = {};
@@ -125,7 +142,7 @@ adminLogs.get('/:requestId', async (c) => {
     return c.json({ error: 'requestId is required' }, 400);
   }
   // 密钥登录只能看自己的日志详情（含明文请求头），越权 requestId 按 404 处理。
-  if (await logNotOwnedByScopedUser(c.get('auth'), requestId)) {
+  if (await logNotOwnedByScopedViewer(c.get('auth'), requestId)) {
     return c.json({ error: 'Request not found' }, 404);
   }
 

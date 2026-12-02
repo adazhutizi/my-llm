@@ -164,16 +164,21 @@ export interface UserGroup {
 export interface AdminUser {
   id: number;
   username: string;
-  role: 'admin' | 'super_admin';
+  role: 'admin' | 'super_admin' | 'group_admin';
   status: 'active' | 'disabled';
   lastLoginAt: string | null;
   createdAt: string;
+  /** role='group_admin' 时的辖管分组（列表/详情接口附加；其余角色无此字段）。 */
+  groupIds?: number[];
+  groups?: Array<{ id: number; name: string }>;
 }
 
 export interface CreateAdminRequest {
   username: string;
   password?: string;
-  role: 'admin' | 'super_admin';
+  role: 'admin' | 'super_admin' | 'group_admin';
+  /** role='group_admin' 时必填：辖管的用户分组 id（至少一个）。 */
+  groupIds?: number[];
 }
 
 // ── Apps ──────────────────────────────────────────────────────────────────

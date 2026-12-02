@@ -43,15 +43,15 @@ import { ModelPolicyDialog } from '@/components/model-policy-dialog';
 import { UaPolicyDialog } from '@/components/ua-policy-dialog';
 import { BorrowDialog } from '@/components/borrow-dialog';
 import { formatDate, formatDateTime, toBeijingDateTimeLocal } from '@/lib/utils';
-import { useAuth } from '@/lib/auth';
+import { useAuth, isScopedViewer } from '@/lib/auth';
 
 export default function ApiKeysPage() {
   const router = useRouter();
-  // 密钥登录（role='user'）：只读查看自己名下密钥的配置——后端对列表强制
-  // userId、对详情做归属校验、写方法与 /secret 明文端点在中间件层 403。前端
-  // 同口径隐藏创建按钮与全部写操作。
+  // 受限查看者（密钥登录 user=自己名下 / 分组管理员 group_admin=所辖分组成员
+  // 名下）：只读查看密钥配置——后端对列表强制范围、对详情与 /secret 明文端点
+  // 做归属校验、一切写方法在中间件层 403。前端同口径隐藏创建按钮与全部写操作。
   const { user } = useAuth();
-  const isUserViewer = user?.role === 'user';
+  const isUserViewer = isScopedViewer(user?.role);
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -618,8 +618,9 @@ export default function ApiKeysPage() {
             <SelectContent>
               <SelectItem value="all">全部类型</SelectItem>
               <SelectItem value="user">User</SelectItem>
-              {/* 密钥登录：列表被后端强制 userId=自己，而 app/admin 模式密钥
-                  userId 均为 NULL（属于应用/系统），这两项永远空结果——不下发。 */}
+              {/* 受限查看者：列表被后端强制钉在范围内成员的密钥，而 app/admin
+                  模式密钥 userId 均为 NULL（属于应用/系统），这两项永远空
+                  结果——不下发。 */}
               {!isUserViewer && <SelectItem value="app">App</SelectItem>}
               {!isUserViewer && <SelectItem value="admin">Admin</SelectItem>}
               <SelectItem value="dedicated">一对一转发</SelectItem>

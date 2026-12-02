@@ -23,19 +23,28 @@ for (const t of QUERYABLE_TABLES) {
   derived[t.name] = cols;
 }
 
-// admin_users:不进查询白名单,DB COMMENT 专用。
+// admin_users / admin_group_assignments:不进查询白名单,DB COMMENT 专用。
 const ADMIN_USER_COMMENTS: Record<string, string> = {
   id: '主键 ID',
   username: '管理员用户名(唯一)',
   password_hash: '密码哈希(bcrypt)',
-  role: '角色(admin / super_admin)',
+  role: '角色(admin / super_admin / group_admin)',
   status: '状态(active / disabled)',
   last_login_at: '最后登录时间,可空',
   created_at: '创建时间',
   updated_at: '更新时间',
 };
 
+// 分组管理员(role='group_admin')与用户分组的多对多分配。
+const ADMIN_GROUP_ASSIGNMENT_COMMENTS: Record<string, string> = {
+  id: '主键 ID',
+  admin_user_id: '分组管理员 ID(admin_users.id)',
+  group_id: '用户分组 ID(user_groups.id)',
+  created_at: '创建时间',
+};
+
 export const columnComments: Record<string, Record<string, string>> = {
   ...derived,
   admin_users: ADMIN_USER_COMMENTS,
+  admin_group_assignments: ADMIN_GROUP_ASSIGNMENT_COMMENTS,
 };

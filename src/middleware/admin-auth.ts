@@ -1,30 +1,33 @@
 import { Context, Next } from 'hono';
+import { eq } from 'drizzle-orm';
+import { getDb } from '../db/index.js';
+import { users } from '../db/schema.js';
 
-// ── 密钥登录（role='user'）的路径白名单 ──────────────────────────────────
-// 用户标识 + API 密钥登录的 JWT 只能查看自己的报表分析、请求日志与密钥列表
-// （只读），其他管理功能一律不可用。prefix 精确匹配（'/admin/logs' 或
-// '/admin/logs/...'），避免 '/admin/logs-foo' 这类前缀串路由被误放行；
-// methods 限定该前缀下允许的 HTTP 方法（缺省 = 全方法）。数据范围（userId
-// 强制覆盖、详情归属校验）由各路由收口，这里只管「哪些端点可达」。
-const USER_ALLOWED: { prefix: string; methods?: string[] }[] = [
+// ── 受限查看者（role='user' 密钥登录 / role='group_admin' 分组管理员）的路径白名单 ──
+// 两类受限 JWT 只能查看报表分析、请求日志与 API 密钥列表（只读），其他管理
+// 功能一律不可用；差别仅在数据范围（user=钉在自己身上，group_admin=钉在所辖
+// 分组成员身上），由各路由收口，这里只管「哪些端点可达」。prefix 精确匹配
+// （'/admin/logs' 或 '/admin/logs/...'），避免 '/admin/logs-foo' 这类前缀串
+// 路由被误放行；methods 限定该前缀下允许的 HTTP 方法（缺省 = 全方法）。
+const VIEWER_ALLOWED: { prefix: string; methods?: string[] }[] = [
   { prefix: '/admin/logs' },
   { prefix: '/admin/reports' },
-  // 密钥列表/详情/明文查看对 user 开放（select 脱敏；/secret 走行级归属
+  // 密钥列表/详情/明文查看对受限查看者开放（select 脱敏；/secret 走行级归属
   // 校验，见 routes/admin/api-keys.ts）。GET-only —— 一切写操作（创建/
   // 编辑/撤销/重新生成/借调等）在中间件层即拒。
   { prefix: '/admin/api-keys', methods: ['GET'] },
-  // 配额状态（GET /admin/quotas/:type/:id）：user 仅 api_keys 类型 + 归属
+  // 配额状态（GET /admin/quotas/:type/:id）：仅 api_keys 类型 + 归属
   // 校验（路由内收口）。同前缀的 restore 写端点挂在 /admin/:type/:id/
   // restore（不同前缀），天然不在白名单。
   { prefix: '/admin/quotas', methods: ['GET'] },
-  // UA 名单与限流配置查询：user 仅 targetType=api_key + 归属校验（路由内收口）。
+  // UA 名单与限流配置查询：仅 targetType=api_key + 归属校验（路由内收口）。
   { prefix: '/admin/ua-policies', methods: ['GET'] },
   { prefix: '/admin/rate-limits', methods: ['GET'] },
 ];
 
 // 白名单前缀下的个例回收。支持 `*` 匹配任意单段。`/admin/logs/archive`
 // 是管理员运维操作（触发全库扫描/物理删除），不属于「查看自己的日志」。
-const USER_DENIED = ['/admin/logs/archive'];
+const VIEWER_DENIED = ['/admin/logs/archive'];
 
 /** Pattern match with `*` = any single path segment. A pattern without `*`
  *  degrades to exact equality. */
@@ -35,39 +38,72 @@ function pathMatches(pattern: string, path: string): boolean {
   return pat.every((p, i) => p === '*' || p === seg[i]);
 }
 
+/** 受限查看者角色（密钥登录 user / 分组管理员 group_admin）。 */
+export function isScopedViewerRole(role: string | undefined): boolean {
+  return role === 'user' || role === 'group_admin';
+}
+
 export async function adminAuthMiddleware(c: Context, next: Next) {
   const auth = c.get('auth');
   if (auth.mode !== 'admin') {
     return c.json({ error: 'Admin access required' }, 403);
   }
-  if (auth.adminRole === 'user') {
+  if (isScopedViewerRole(auth.adminRole)) {
     const path = c.req.path;
     const allowed =
-      !USER_DENIED.some((p) => pathMatches(p, path)) &&
-      USER_ALLOWED.some(
+      !VIEWER_DENIED.some((p) => pathMatches(p, path)) &&
+      VIEWER_ALLOWED.some(
         (rule) =>
           (path === rule.prefix || path.startsWith(`${rule.prefix}/`)) &&
           (rule.methods === undefined || rule.methods.includes(c.req.method)),
       );
     if (!allowed) {
-      return c.json({ error: '密钥登录账户仅可查看自己的报表、日志与密钥配置' }, 403);
+      const hint =
+        auth.adminRole === 'user'
+          ? '密钥登录账户仅可查看自己的报表、日志与密钥配置'
+          : '分组管理员仅可查看所辖分组成员的报表、日志与密钥配置';
+      return c.json({ error: hint }, 403);
     }
   }
   await next();
 }
 
 /**
- * Ownership gate for role='user' (key login) against an api_keys row: does the
- * scoped user own this key? Admin tokens always pass (their access is not
- * ownership-scoped). Callers treat false as 404 — never reveal that the row
- * exists for someone else.
+ * 某网关用户是否属于给定分组集合（users.group_id ∈ groupIds）。分组管理员
+ * 归属判定的唯一真相源：主键点查该用户的 group_id 再在 JS 判成员——成员换组
+ * 即时生效（无缓存）。groupIds 为空 = 不辖任何组 → 恒 false（分组被删除后
+ * JWT 残留旧 id 也匹配不到任何成员，天然收敛）。
  */
-export function scopedUserOwnsKey(
-  auth: { adminRole?: string; userId?: number } | undefined,
+export async function userInGroups(
+  userId: number,
+  groupIds: number[],
+): Promise<boolean> {
+  if (groupIds.length === 0) return false;
+  const db = getDb();
+  const [row] = await db
+    .select({ groupId: users.groupId })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return row?.groupId != null && groupIds.includes(row.groupId);
+}
+
+/**
+ * Ownership gate for scoped viewers (role='user' key login / role='group_admin'
+ * group admin) against an api_keys row: does the viewer's scope own this key?
+ * user = key.userId 必须是自己；group_admin = key.userId 必须是所辖分组成员
+ * （DB 点查）。Admin tokens always pass (their access is not ownership-
+ * scoped). Callers treat false as 404 — never reveal that the row exists for
+ * someone else. Async：group_admin 判定要查 users.group_id（同步版无法回答）。
+ */
+export async function scopedViewerOwnsKey(
+  auth: { adminRole?: string; userId?: number; adminGroupIds?: number[] } | undefined,
   keyUserId: number | null,
-): boolean {
-  if (auth?.adminRole !== 'user') return true;
-  return keyUserId === auth.userId;
+): Promise<boolean> {
+  if (!isScopedViewerRole(auth?.adminRole)) return true;
+  if (keyUserId == null) return false; // 无主密钥（app/admin/dedicated 无绑定用户）
+  if (auth!.adminRole === 'user') return keyUserId === auth!.userId;
+  return userInGroups(keyUserId, auth!.adminGroupIds ?? []);
 }
 
 /** Restrict a route to super_admin only (e.g. managing admin accounts). Must

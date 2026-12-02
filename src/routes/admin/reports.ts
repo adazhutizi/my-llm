@@ -37,13 +37,17 @@ function parseReportFilters(c: {
 }
 
 /**
- * 密钥登录（role='user'）时把 userId 过滤钉在该用户（覆盖而非合并客户端
- * 传参），5 个报表端点共用此收口；管理员 token 原样透传解析结果。
+ * 受限查看者的报表范围收口（5 个端点共用）：
+ * - 密钥登录（role='user'）：userId 钉在该用户（覆盖而非合并客户端传参）。
+ * - 分组管理员（role='group_admin'）：groupIds 钉在辖管分组（**注入**成员
+ *   子查询，与客户端其它过滤 AND 交集——传别人的 userId 只会空结果）。
+ * 管理员 token 原样透传解析结果。
  */
 function scopedReportFilters(c: { get: (key: 'auth') => AuthContext | undefined } & Parameters<typeof parseReportFilters>[0]): ReportFilters {
   const filters = parseReportFilters(c);
   const auth = c.get('auth');
   if (auth?.adminRole === 'user') filters.userId = auth.userId;
+  if (auth?.adminRole === 'group_admin') filters.groupIds = auth.adminGroupIds ?? [];
   return filters;
 }
 
