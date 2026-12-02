@@ -7,6 +7,7 @@ import {
   getReportByStatus,
 } from '../../db/repositories/reports.js';
 import type { ReportFilters } from '../../db/repositories/reports.js';
+import type { AuthContext } from '../../middleware/auth.js';
 
 export const adminReports = new Hono();
 
@@ -35,19 +36,30 @@ function parseReportFilters(c: {
   };
 }
 
+/**
+ * 密钥登录（role='user'）时把 userId 过滤钉在该用户（覆盖而非合并客户端
+ * 传参），5 个报表端点共用此收口；管理员 token 原样透传解析结果。
+ */
+function scopedReportFilters(c: { get: (key: 'auth') => AuthContext | undefined } & Parameters<typeof parseReportFilters>[0]): ReportFilters {
+  const filters = parseReportFilters(c);
+  const auth = c.get('auth');
+  if (auth?.adminRole === 'user') filters.userId = auth.userId;
+  return filters;
+}
+
 function parseGranularity(raw: string | undefined): 'hour' | 'day' | 'week' | 'month' {
   return raw === 'hour' || raw === 'week' || raw === 'month' ? raw : 'day';
 }
 
 // GET /admin/reports/overview - KPI summary for the current filter
 adminReports.get('/overview', async (c) => {
-  const data = await getReportOverview(parseReportFilters(c));
+  const data = await getReportOverview(scopedReportFilters(c));
   return c.json({ data });
 });
 
 // GET /admin/reports/trends - time series (?granularity=hour|day|week|month)
 adminReports.get('/trends', async (c) => {
-  const filters = parseReportFilters(c);
+  const filters = scopedReportFilters(c);
   const granularity = parseGranularity(c.req.query('granularity'));
   const data = await getReportTrends({ ...filters, granularity });
   return c.json({ data });
@@ -55,18 +67,18 @@ adminReports.get('/trends', async (c) => {
 
 // GET /admin/reports/by-model - token/request totals grouped by model
 adminReports.get('/by-model', async (c) => {
-  const data = await getReportByModel(parseReportFilters(c));
+  const data = await getReportByModel(scopedReportFilters(c));
   return c.json({ data });
 });
 
 // GET /admin/reports/by-provider - token/request totals grouped by provider
 adminReports.get('/by-provider', async (c) => {
-  const data = await getReportByProvider(parseReportFilters(c));
+  const data = await getReportByProvider(scopedReportFilters(c));
   return c.json({ data });
 });
 
 // GET /admin/reports/by-status - request counts grouped by status-code class
 adminReports.get('/by-status', async (c) => {
-  const data = await getReportByStatus(parseReportFilters(c));
+  const data = await getReportByStatus(scopedReportFilters(c));
   return c.json({ data });
 });

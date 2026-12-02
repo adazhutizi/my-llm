@@ -27,7 +27,7 @@ import {
 import { LogOut, Loader2 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
-const navItems: { href: string; label: string; icon: LucideIcon; superAdminOnly?: boolean }[] = [
+const navItems: { href: string; label: string; icon: LucideIcon; superAdminOnly?: boolean; userVisible?: boolean }[] = [
   { href: '/', label: '概览', icon: ChartIcon },
   { href: '/providers', label: '服务商', icon: ProviderIcon },
   { href: '/users', label: '用户管理', icon: UsersIcon },
@@ -36,8 +36,10 @@ const navItems: { href: string; label: string; icon: LucideIcon; superAdminOnly?
   { href: '/apps', label: '应用管理', icon: AppIcon },
   { href: '/app-users-usage', label: '用户用量', icon: UserChartIcon },
   { href: '/feature-usage', label: '功能用量', icon: TagIcon },
-  { href: '/reports', label: '报表分析', icon: ReportIcon },
-  { href: '/logs', label: '请求日志', icon: LogIcon },
+  // 密钥登录（role='user'）仅可见报表分析与请求日志（后端 adminAuthMiddleware
+  // 白名单同一口径；此处只管菜单展示，访问控制以后端为准）。
+  { href: '/reports', label: '报表分析', icon: ReportIcon, userVisible: true },
+  { href: '/logs', label: '请求日志', icon: LogIcon, userVisible: true },
   { href: '/analysis', label: '智能分析', icon: AnalysisIcon },
   { href: '/settings', label: '系统设置', icon: SettingsIcon },
   { href: '/admins', label: '管理账户', icon: AdminIcon, superAdminOnly: true },
@@ -48,6 +50,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { user, isAuthenticated, isLoading, logout } = useAuth();
+  const isUserViewer = user?.role === 'user';
+
+  // Strip basePath prefix for matching
+  const currentPath = pathname.replace(/^\/dashboard/, '') || '/';
 
   // Auth guard: redirect to login if not authenticated
   useEffect(() => {
@@ -56,8 +62,17 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     }
   }, [isLoading, isAuthenticated, router]);
 
-  // Strip basePath prefix for matching
-  const currentPath = pathname.replace(/^\/dashboard/, '') || '/';
+  // Key-login users can only open /reports and /logs — every other page's data
+  // endpoints 403 for them, so bounce to their landing page instead of showing
+  // an error screen (mirrors the backend route whitelist).
+  useEffect(() => {
+    if (isLoading || !isAuthenticated || !isUserViewer) return;
+    const allowed = currentPath === '/reports' || currentPath.startsWith('/reports/') || currentPath.startsWith('/logs');
+    if (!allowed) {
+      router.replace('/reports');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoading, isAuthenticated, isUserViewer, pathname]);
 
   const currentPage = navItems.find((item) => {
     if (item.href === '/') return currentPath === '/';
@@ -110,6 +125,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         <nav className="mt-4 flex-1 space-y-1 px-3">
           {navItems.map((item) => {
             if (item.superAdminOnly && user?.role !== 'super_admin') return null;
+            // 密钥登录：仅展示 userVisible 项（与后端路径白名单同口径）。
+            if (isUserViewer && !item.userVisible) return null;
 
             const isActive = item.href === '/'
               ? currentPath === '/'
@@ -142,7 +159,9 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-gray-200 truncate">{user?.username || 'Admin'}</p>
-              <p className="text-xs text-gray-500">{user?.role === 'super_admin' ? '超级管理员' : '管理员'}</p>
+              <p className="text-xs text-gray-500">
+                {isUserViewer ? `用户 · ${user?.identifier ?? ''}` : user?.role === 'super_admin' ? '超级管理员' : '管理员'}
+              </p>
             </div>
           </div>
           <button

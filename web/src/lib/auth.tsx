@@ -30,7 +30,14 @@ function decodeJwtExp(token: string): number | null {
 export interface AuthUser {
   id: number;
   username: string;
-  role: 'admin' | 'super_admin';
+  role: 'admin' | 'super_admin' | 'user';
+  /** 密钥登录（role='user'）时的网关用户标识（唯一锚点）。 */
+  identifier?: string;
+}
+
+/** loginType='key'：用户标识 + 关联 API 密钥 → role='user' 受限会话。 */
+interface LoginOptions {
+  loginType?: 'admin' | 'key';
 }
 
 interface AuthContextValue {
@@ -38,7 +45,7 @@ interface AuthContextValue {
   token: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  login: (username: string, password: string, opts?: LoginOptions) => Promise<AuthUser>;
   logout: () => void;
 }
 
@@ -79,11 +86,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsLoading(false);
   }, []);
 
-  const login = useCallback(async (username: string, password: string) => {
+  const login = useCallback(async (username: string, password: string, opts?: LoginOptions) => {
     const res = await fetch(`${API_BASE}/admin/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, loginType: opts?.loginType }),
     });
 
     if (!res.ok) {
@@ -96,6 +103,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(USER_KEY, JSON.stringify(data.user));
     setToken(data.token);
     setUser(data.user);
+    return data.user as AuthUser;
   }, []);
 
   const logout = useCallback(() => {

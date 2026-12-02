@@ -37,6 +37,7 @@ import type {
   UserGroup,
 } from '@/lib/types';
 import { beijingTodayStart, toBeijingDateTimeLocal } from '@/lib/utils';
+import { useAuth } from '@/lib/auth';
 import {
   Loader2,
   Search,
@@ -95,6 +96,10 @@ function ReportsPageContent() {
   // route client-side under static export, hence the <Suspense> boundary below.
   const searchParams = useSearchParams();
   const router = useRouter();
+  // 密钥登录（role='user'）：查询范围被后端强制钉在自己身上，实体过滤器与
+  // 实体选项加载全部关闭（选项接口对其 403）。
+  const { user } = useAuth();
+  const isUserViewer = user?.role === 'user';
 
   const [filters, setFilters] = useState({
     model: searchParams.get('model') ?? '',
@@ -136,20 +141,24 @@ function ReportsPageContent() {
   // ── Filter option loading (mirrors /logs) ─────────────────────────────────
   useEffect(() => {
     getLogFilterOptions().then(setFilterOptions).catch(() => {});
+    // 密钥登录只保留模型/服务商名单；实体选项接口对其 403，直接不发。
+    if (isUserViewer) return;
     listApps({ pageSize: 200 }).then((res) => setApps(res.data)).catch(() => {});
     listUserGroups().then(setGroups).catch(() => {});
-  }, []);
+  }, [isUserViewer]);
 
   // Users scoped by group (group pick clears the user pick — see Select onChange).
   useEffect(() => {
+    if (isUserViewer) return;
     const groupId = filters.groupId ? Number(filters.groupId) : undefined;
     listUsers({ pageSize: 200, groupId })
       .then((res) => setUsers(res.data))
       .catch(() => setUsers([]));
-  }, [filters.groupId]);
+  }, [filters.groupId, isUserViewer]);
 
   // API keys scoped by group/user (user takes precedence as the more specific filter).
   useEffect(() => {
+    if (isUserViewer) return;
     const params: { pageSize: number; userId?: number; groupId?: number } = { pageSize: 200 };
     if (filters.userId) {
       params.userId = Number(filters.userId);
@@ -157,7 +166,7 @@ function ReportsPageContent() {
       params.groupId = Number(filters.groupId);
     }
     listApiKeys(params).then((res) => setApiKeys(res.data)).catch(() => setApiKeys([]));
-  }, [filters.groupId, filters.userId]);
+  }, [filters.groupId, filters.userId, isUserViewer]);
 
   // Keep filters in sync when the URL query changes (e.g. jumping here from
   // /logs with a different ?userId or ?from/?to window).
@@ -192,17 +201,20 @@ function ReportsPageContent() {
     if (filters.statusCode) p.statusCode = parseInt(filters.statusCode);
     if (filters.featureId) p.featureId = filters.featureId;
     if (filters.appUserId) p.appUserId = filters.appUserId;
-    if (filters.userId) p.userId = parseInt(filters.userId);
-    if (filters.apiKeyId) p.apiKeyId = parseInt(filters.apiKeyId);
-    if (filters.appId) p.appId = parseInt(filters.appId);
-    if (filters.groupId) p.groupId = parseInt(filters.groupId);
+    // 密钥登录：实体维度不外发——后端强制覆盖 userId，不发可免掉无效参数。
+    if (!isUserViewer) {
+      if (filters.userId) p.userId = parseInt(filters.userId);
+      if (filters.apiKeyId) p.apiKeyId = parseInt(filters.apiKeyId);
+      if (filters.appId) p.appId = parseInt(filters.appId);
+      if (filters.groupId) p.groupId = parseInt(filters.groupId);
+    }
     if (filters.requestPath) p.requestPath = filters.requestPath;
     if (filters.userAgent) p.userAgent = filters.userAgent;
     if (filters.hideArchived) p.hideArchived = true;
     if (dateFrom) p.startDate = dateFrom;
     if (dateTo) p.endDate = dateTo;
     return p;
-  }, [filters, dateFrom, dateTo]);
+  }, [filters, dateFrom, dateTo, isUserViewer]);
 
   const load = useCallback(async () => {
     const params = buildParams();
@@ -271,9 +283,12 @@ function ReportsPageContent() {
     const p: Record<string, string> = {};
     if (filters.model) p.model = filters.model;
     if (filters.provider) p.provider = filters.provider;
-    if (filters.userId) p.userId = filters.userId;
-    if (filters.apiKeyId) p.apiKeyId = filters.apiKeyId;
-    if (filters.appId) p.appId = filters.appId;
+    // 密钥登录不带实体字段（后端强制钉 userId，带了也会被覆盖）。
+    if (!isUserViewer) {
+      if (filters.userId) p.userId = filters.userId;
+      if (filters.apiKeyId) p.apiKeyId = filters.apiKeyId;
+      if (filters.appId) p.appId = filters.appId;
+    }
     if (filters.appUserId) p.appUserId = filters.appUserId;
     if (filters.featureId) p.featureId = filters.featureId;
     if (dateFrom) p.from = dateFrom;
@@ -345,58 +360,66 @@ function ReportsPageContent() {
             clearLabel="全部模型"
           />
         </div>
-        <div className="w-[200px]">
-          <Label>分组</Label>
-          <InlineCombobox
-            options={groups.map((g) => ({ value: String(g.id), label: g.name }))}
-            value={filters.groupId}
-            onChange={(v) => setFilters((prev) => ({ ...prev, groupId: v, userId: '', apiKeyId: '' }))}
-            placeholder="全部分组"
-            searchPlaceholder="搜索分组名..."
-            emptyText="未找到分组"
-            allowClear
-            clearLabel="全部分组"
-          />
-        </div>
-        <div className="w-[200px]">
-          <Label>用户</Label>
-          <InlineCombobox
-            options={users.map((u) => ({ value: String(u.id), label: u.username, suffix: u.identifier || `#${u.id}` }))}
-            value={filters.userId}
-            onChange={(v) => setFilters({ ...filters, userId: v, apiKeyId: '' })}
-            placeholder="全部用户"
-            searchPlaceholder="搜索用户名..."
-            emptyText="未找到用户"
-            allowClear
-            clearLabel="全部用户"
-          />
-        </div>
-        <div className="w-[220px]">
-          <Label>API 密钥</Label>
-          <InlineCombobox
-            options={apiKeys.map((k) => ({ value: String(k.id), label: k.name, suffix: k.keyPrefix }))}
-            value={filters.apiKeyId}
-            onChange={(v) => setFilters({ ...filters, apiKeyId: v })}
-            placeholder="全部密钥"
-            searchPlaceholder="搜索密钥名..."
-            emptyText="未找到密钥"
-            allowClear
-            clearLabel="全部密钥"
-          />
-        </div>
-        <div className="w-[200px]">
-          <Label>应用</Label>
-          <InlineCombobox
-            options={apps.map((a) => ({ value: String(a.id), label: a.name }))}
-            value={filters.appId}
-            onChange={(v) => setFilters({ ...filters, appId: v })}
-            placeholder="全部应用"
-            searchPlaceholder="搜索应用名..."
-            emptyText="未找到应用"
-            allowClear
-            clearLabel="全部应用"
-          />
-        </div>
+        {!isUserViewer && (
+          <div className="w-[200px]">
+            <Label>分组</Label>
+            <InlineCombobox
+              options={groups.map((g) => ({ value: String(g.id), label: g.name }))}
+              value={filters.groupId}
+              onChange={(v) => setFilters((prev) => ({ ...prev, groupId: v, userId: '', apiKeyId: '' }))}
+              placeholder="全部分组"
+              searchPlaceholder="搜索分组名..."
+              emptyText="未找到分组"
+              allowClear
+              clearLabel="全部分组"
+            />
+          </div>
+        )}
+        {!isUserViewer && (
+          <div className="w-[200px]">
+            <Label>用户</Label>
+            <InlineCombobox
+              options={users.map((u) => ({ value: String(u.id), label: u.username, suffix: u.identifier || `#${u.id}` }))}
+              value={filters.userId}
+              onChange={(v) => setFilters({ ...filters, userId: v, apiKeyId: '' })}
+              placeholder="全部用户"
+              searchPlaceholder="搜索用户名..."
+              emptyText="未找到用户"
+              allowClear
+              clearLabel="全部用户"
+            />
+          </div>
+        )}
+        {!isUserViewer && (
+          <div className="w-[220px]">
+            <Label>API 密钥</Label>
+            <InlineCombobox
+              options={apiKeys.map((k) => ({ value: String(k.id), label: k.name, suffix: k.keyPrefix }))}
+              value={filters.apiKeyId}
+              onChange={(v) => setFilters({ ...filters, apiKeyId: v })}
+              placeholder="全部密钥"
+              searchPlaceholder="搜索密钥名..."
+              emptyText="未找到密钥"
+              allowClear
+              clearLabel="全部密钥"
+            />
+          </div>
+        )}
+        {!isUserViewer && (
+          <div className="w-[200px]">
+            <Label>应用</Label>
+            <InlineCombobox
+              options={apps.map((a) => ({ value: String(a.id), label: a.name }))}
+              value={filters.appId}
+              onChange={(v) => setFilters({ ...filters, appId: v })}
+              placeholder="全部应用"
+              searchPlaceholder="搜索应用名..."
+              emptyText="未找到应用"
+              allowClear
+              clearLabel="全部应用"
+            />
+          </div>
+        )}
         <div className="w-[220px]">
           <Label>请求路径</Label>
           <Input

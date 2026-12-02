@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { listLogs, getLogDetail, getLogFilterOptions, listUsers, listApiKeys, listApps, listUserGroups, generateLogSummary } from '@/lib/api';
 import { RequestLog, RequestDetail, User, ApiKey, App, UserGroup, ApiError, LogSummaryMeta } from '@/lib/types';
+import { useAuth } from '@/lib/auth';
 import { Loader2, Filter, ChevronDown, ChevronUp, ChevronLeft, ChevronRight } from 'lucide-react';
 import { formatDateTime, beijingTodayStart, toBeijingDateTimeLocal } from '@/lib/utils';
 import { redactForDisplay, extractImageSrcs } from '@/lib/log-display';
@@ -33,6 +34,10 @@ function LogsPageContent() {
   // <Suspense> boundary in the default export below.
   const searchParams = useSearchParams();
   const router = useRouter();
+  // 密钥登录（role='user'）：查询范围被后端强制钉在自己身上，实体过滤器与
+  // 实体选项加载全部关闭（选项接口对其 403）。
+  const { user } = useAuth();
+  const isUserViewer = user?.role === 'user';
   const defaults = defaultDates();
   const [logs, setLogs] = useState<RequestLog[]>([]);
   const [total, setTotal] = useState(0);
@@ -109,10 +114,13 @@ function LogsPageContent() {
     if (dateFrom || dateTo) chips.push(`${fmtDT(dateFrom) || '…'} ~ ${fmtDT(dateTo) || '…'}`);
     if (filters.model) chips.push(`模型：${filters.model}`);
     if (filters.provider) chips.push(`服务商：${filters.provider}`);
-    if (filters.groupId) chips.push(`分组：${groups.find((g) => String(g.id) === filters.groupId)?.name ?? `#${filters.groupId}`}`);
-    if (filters.userId) chips.push(`用户：${users.find((u) => String(u.id) === filters.userId)?.username ?? `#${filters.userId}`}`);
-    if (filters.apiKeyId) chips.push(`密钥：${apiKeys.find((k) => String(k.id) === filters.apiKeyId)?.name ?? `#${filters.apiKeyId}`}`);
-    if (filters.appId) chips.push(`应用：${apps.find((a) => String(a.id) === filters.appId)?.name ?? `#${filters.appId}`}`);
+    // 实体维度在密钥登录下不可用（后端强制钉 userId、选项为空），不出 chip。
+    if (!isUserViewer) {
+      if (filters.groupId) chips.push(`分组：${groups.find((g) => String(g.id) === filters.groupId)?.name ?? `#${filters.groupId}`}`);
+      if (filters.userId) chips.push(`用户：${users.find((u) => String(u.id) === filters.userId)?.username ?? `#${filters.userId}`}`);
+      if (filters.apiKeyId) chips.push(`密钥：${apiKeys.find((k) => String(k.id) === filters.apiKeyId)?.name ?? `#${filters.apiKeyId}`}`);
+      if (filters.appId) chips.push(`应用：${apps.find((a) => String(a.id) === filters.appId)?.name ?? `#${filters.appId}`}`);
+    }
     if (filters.statusCode) chips.push(`状态：${filters.statusCode}`);
     if (filters.requestPath) chips.push(`路径：${filters.requestPath}`);
     if (filters.userAgent) chips.push(`UA：${filters.userAgent}`);
@@ -120,28 +128,32 @@ function LogsPageContent() {
     if (filters.featureId) chips.push(`功能：${filters.featureId}`);
     if (filters.hideArchived) chips.push('仅未归并');
     return chips;
-  }, [filters, dateFrom, dateTo, groups, users, apiKeys, apps]);
+  }, [filters, dateFrom, dateTo, groups, users, apiKeys, apps, isUserViewer]);
 
   useEffect(() => {
     getLogFilterOptions().then(setFilterOptions).catch(() => {});
+    // 密钥登录只加载模型/服务商名单（对 user 角色开放的唯一选项接口），
+    // 实体选项接口（应用/分组/用户/密钥）对其 403，直接不发。
+    if (isUserViewer) return;
     // pageSize is generous so the searchable combobox covers the common case;
     // entities beyond this are simply not listed (admin can still filter from
     // the entity's own page). Users and API keys are loaded separately (scoped
     // by the selected group/user — see the dedicated effects below).
     listApps({ pageSize: 200 }).then((res) => setApps(res.data)).catch(() => {});
     listUserGroups().then(setGroups).catch(() => {});
-  }, []);
+  }, [isUserViewer]);
 
   // User options are scoped by the selected group: when a group is picked, only
   // its members are fetched so the combobox can't offer an out-of-group user
   // (and picking a group clears any prior user — see the Select's onValueChange
   // below). Runs on mount (no group → all users) and again on group change.
   useEffect(() => {
+    if (isUserViewer) return;
     const groupId = filters.groupId ? Number(filters.groupId) : undefined;
     listUsers({ pageSize: 200, groupId })
       .then((res) => setUsers(res.data))
       .catch(() => setUsers([]));
-  }, [filters.groupId]);
+  }, [filters.groupId, isUserViewer]);
 
   // API key options are scoped by the selected group/user: a user lists only
   // that user's keys, a group lists only that group's members' keys (user takes
@@ -150,6 +162,7 @@ function LogsPageContent() {
   // user group. Switching group/user also clears any previously picked key
   // (handled in the Select/Combobox onChange handlers below).
   useEffect(() => {
+    if (isUserViewer) return;
     const params: { pageSize: number; userId?: number; groupId?: number } = { pageSize: 200 };
     if (filters.userId) {
       params.userId = Number(filters.userId);
@@ -157,7 +170,7 @@ function LogsPageContent() {
       params.groupId = Number(filters.groupId);
     }
     listApiKeys(params).then((res) => setApiKeys(res.data)).catch(() => setApiKeys([]));
-  }, [filters.groupId, filters.userId]);
+  }, [filters.groupId, filters.userId, isUserViewer]);
 
   // Keep filters in sync when the URL query changes (e.g. jumping here from
   // /reports with a different ?userId or ?from/?to window). Resets to page 1
@@ -189,10 +202,14 @@ function LogsPageContent() {
     if (filters.statusCode) params.statusCode = parseInt(filters.statusCode);
     if (filters.featureId) params.featureId = filters.featureId;
     if (filters.appUserId) params.appUserId = filters.appUserId;
-    if (filters.userId) params.userId = parseInt(filters.userId);
-    if (filters.apiKeyId) params.apiKeyId = parseInt(filters.apiKeyId);
-    if (filters.appId) params.appId = parseInt(filters.appId);
-    if (filters.groupId) params.groupId = parseInt(filters.groupId);
+    // 密钥登录：实体维度（用户/密钥/应用/分组）不外发——后端强制覆盖 userId，
+    // 不发实体参数可免掉「URL 预设了别人的 id」的无效请求。
+    if (!isUserViewer) {
+      if (filters.userId) params.userId = parseInt(filters.userId);
+      if (filters.apiKeyId) params.apiKeyId = parseInt(filters.apiKeyId);
+      if (filters.appId) params.appId = parseInt(filters.appId);
+      if (filters.groupId) params.groupId = parseInt(filters.groupId);
+    }
     if (filters.requestPath) params.requestPath = filters.requestPath;
     if (filters.userAgent) params.userAgent = filters.userAgent;
     if (filters.hideArchived) params.hideArchived = true;
@@ -201,7 +218,7 @@ function LogsPageContent() {
     const res = await listLogs(params);
     setLogs(res.data);
     setTotal(res.total);
-  }, [page, filters, dateFrom, dateTo]);
+  }, [page, filters, dateFrom, dateTo, isUserViewer]);
 
   useEffect(() => {
     load();
@@ -222,9 +239,12 @@ function LogsPageContent() {
     const p: Record<string, string> = {};
     if (filters.model) p.model = filters.model;
     if (filters.provider) p.provider = filters.provider;
-    if (filters.userId) p.userId = filters.userId;
-    if (filters.apiKeyId) p.apiKeyId = filters.apiKeyId;
-    if (filters.appId) p.appId = filters.appId;
+    // 密钥登录不带实体字段（后端强制钉 userId，带了也会被覆盖）。
+    if (!isUserViewer) {
+      if (filters.userId) p.userId = filters.userId;
+      if (filters.apiKeyId) p.apiKeyId = filters.apiKeyId;
+      if (filters.appId) p.appId = filters.appId;
+    }
     if (filters.appUserId) p.appUserId = filters.appUserId;
     if (filters.featureId) p.featureId = filters.featureId;
     if (dateFrom) p.from = dateFrom;
@@ -423,6 +443,7 @@ function LogsPageContent() {
             onFilter={handleFilter}
             onReport={handleGoReport}
             onHideArchivedChange={() => setPage(1)}
+            hideEntityFilters={isUserViewer}
           />
         </div>
         {filterStuck && (
@@ -461,6 +482,7 @@ function LogsPageContent() {
                     }}
                     onReport={handleGoReport}
                     onHideArchivedChange={() => setPage(1)}
+                    hideEntityFilters={isUserViewer}
                   />
                 </div>
               </div>

@@ -220,6 +220,23 @@ export async function getRequestDetail(requestId: string) {
   return results[0] ?? null;
 }
 
+/**
+ * Which gateway user (users.id) owns a request log row — the ownership check
+ * for key-login (role='user') access to log details/AI summaries. request_logs
+ * carries user_id while request_details doesn't, so this is a light point read
+ * on the list table. Returns null when the row doesn't exist or has no user
+ * (dedicated/admin-key logs) — both must read as "not yours" to a scoped user.
+ */
+export async function getRequestLogOwnerId(requestId: string): Promise<number | null> {
+  const db = getDb();
+  const [row] = await db
+    .select({ userId: requestLogs.userId })
+    .from(requestLogs)
+    .where(eq(requestLogs.requestId, requestId))
+    .limit(1);
+  return row?.userId ?? null;
+}
+
 /** Get distinct model and provider values from request_logs for filter dropdowns */
 export async function getLogFilterOptions() {
   const db = getDb();

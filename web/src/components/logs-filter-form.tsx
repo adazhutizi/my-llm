@@ -40,6 +40,9 @@ interface LogsFilterFormProps {
   onReport: () => void;
   // 「归并」复选框改变即生效（不经「筛选」按钮），父级借此重置页码到 1。
   onHideArchivedChange?: () => void;
+  // 密钥登录（role='user'）：隐藏分组/用户/密钥/应用四个实体过滤器——后端
+  // 把查询范围强制钉在该用户，实体过滤对其无意义（选项接口也 403）。
+  hideEntityFilters?: boolean;
 }
 
 /**
@@ -62,6 +65,7 @@ export function LogsFilterForm({
   onFilter,
   onReport,
   onHideArchivedChange,
+  hideEntityFilters = false,
 }: LogsFilterFormProps) {
   return (
     <div className="flex flex-wrap gap-4 items-end">
@@ -99,58 +103,66 @@ export function LogsFilterForm({
           clearLabel="全部模型"
         />
       </div>
-      <div className="w-[200px]">
-        <Label>分组</Label>
-        <InlineCombobox
-          options={groups.map((g) => ({ value: String(g.id), label: g.name }))}
-          value={filters.groupId}
-          onChange={(v) => onFiltersChange({ ...filters, groupId: v, userId: '', apiKeyId: '' })}
-          placeholder="全部分组"
-          searchPlaceholder="搜索分组名..."
-          emptyText="未找到分组"
-          allowClear
-          clearLabel="全部分组"
-        />
-      </div>
-      <div className="w-[200px]">
-        <Label>用户</Label>
-        <InlineCombobox
-          options={users.map((u) => ({ value: String(u.id), label: u.username, suffix: u.identifier || `#${u.id}` }))}
-          value={filters.userId}
-          onChange={(v) => onFiltersChange({ ...filters, userId: v, apiKeyId: '' })}
-          placeholder="全部用户"
-          searchPlaceholder="搜索用户名..."
-          emptyText="未找到用户"
-          allowClear
-          clearLabel="全部用户"
-        />
-      </div>
-      <div className="w-[220px]">
-        <Label>API 密钥</Label>
-        <InlineCombobox
-          options={apiKeys.map((k) => ({ value: String(k.id), label: k.name, suffix: k.keyPrefix }))}
-          value={filters.apiKeyId}
-          onChange={(v) => onFiltersChange({ ...filters, apiKeyId: v })}
-          placeholder="全部密钥"
-          searchPlaceholder="搜索密钥名..."
-          emptyText="未找到密钥"
-          allowClear
-          clearLabel="全部密钥"
-        />
-      </div>
-      <div className="w-[200px]">
-        <Label>应用</Label>
-        <InlineCombobox
-          options={apps.map((a) => ({ value: String(a.id), label: a.name }))}
-          value={filters.appId}
-          onChange={(v) => onFiltersChange({ ...filters, appId: v })}
-          placeholder="全部应用"
-          searchPlaceholder="搜索应用名..."
-          emptyText="未找到应用"
-          allowClear
-          clearLabel="全部应用"
-        />
-      </div>
+      {!hideEntityFilters && (
+        <div className="w-[200px]">
+          <Label>分组</Label>
+          <InlineCombobox
+            options={groups.map((g) => ({ value: String(g.id), label: g.name }))}
+            value={filters.groupId}
+            onChange={(v) => onFiltersChange({ ...filters, groupId: v, userId: '', apiKeyId: '' })}
+            placeholder="全部分组"
+            searchPlaceholder="搜索分组名..."
+            emptyText="未找到分组"
+            allowClear
+            clearLabel="全部分组"
+          />
+        </div>
+      )}
+      {!hideEntityFilters && (
+        <div className="w-[200px]">
+          <Label>用户</Label>
+          <InlineCombobox
+            options={users.map((u) => ({ value: String(u.id), label: u.username, suffix: u.identifier || `#${u.id}` }))}
+            value={filters.userId}
+            onChange={(v) => onFiltersChange({ ...filters, userId: v, apiKeyId: '' })}
+            placeholder="全部用户"
+            searchPlaceholder="搜索用户名..."
+            emptyText="未找到用户"
+            allowClear
+            clearLabel="全部用户"
+          />
+        </div>
+      )}
+      {!hideEntityFilters && (
+        <div className="w-[220px]">
+          <Label>API 密钥</Label>
+          <InlineCombobox
+            options={apiKeys.map((k) => ({ value: String(k.id), label: k.name, suffix: k.keyPrefix }))}
+            value={filters.apiKeyId}
+            onChange={(v) => onFiltersChange({ ...filters, apiKeyId: v })}
+            placeholder="全部密钥"
+            searchPlaceholder="搜索密钥名..."
+            emptyText="未找到密钥"
+            allowClear
+            clearLabel="全部密钥"
+          />
+        </div>
+      )}
+      {!hideEntityFilters && (
+        <div className="w-[200px]">
+          <Label>应用</Label>
+          <InlineCombobox
+            options={apps.map((a) => ({ value: String(a.id), label: a.name }))}
+            value={filters.appId}
+            onChange={(v) => onFiltersChange({ ...filters, appId: v })}
+            placeholder="全部应用"
+            searchPlaceholder="搜索应用名..."
+            emptyText="未找到应用"
+            allowClear
+            clearLabel="全部应用"
+          />
+        </div>
+      )}
       <div className="w-[220px]">
         <Label>请求路径</Label>
         <Input

@@ -27,7 +27,9 @@ export interface AuthContext {
   authMethod?: 'api_key' | 'jwt';
   adminUserId?: number;
   adminUsername?: string;
-  adminRole?: 'admin' | 'super_admin';
+  adminRole?: 'admin' | 'super_admin' | 'user';
+  /** 密钥登录（role='user'）时的网关用户标识（users.identifier）。 */
+  adminIdentifier?: string;
   // Dedicated (one-to-one) mode fields
   providerId?: number;
   providerBaseUrl?: string;
@@ -91,13 +93,19 @@ export async function authMiddleware(c: Context, next: Next) {
       return c.json(formatErrorForPath(path, error), 401);
     }
 
+    const jwtRole = payload.role as 'admin' | 'super_admin' | 'user';
     c.set('auth', {
       mode: 'admin' as const,
       keyId: 0,
       authMethod: 'jwt',
       adminUserId: Number(payload.sub),
       adminUsername: payload.username as string,
-      adminRole: payload.role as 'admin' | 'super_admin',
+      adminRole: jwtRole,
+      adminIdentifier: payload.identifier as string | undefined,
+      // 密钥登录的 role='user' token：sub=网关 users.id。复用 userId 字段
+      // （语义一致——都是 users 表主键）；logs/reports 路由据此强制覆盖
+      // 过滤范围，adminAuthMiddleware 据此做路径白名单。管理员 token 不设。
+      ...(jwtRole === 'user' ? { userId: Number(payload.sub) } : {}),
     });
 
     await next();
@@ -108,15 +116,15 @@ export async function authMiddleware(c: Context, next: Next) {
     // — it rebuilds the already-finalized Response and writes the header in.
     // `return` here is required: without it execution would fall through into
     // the API-key branch below and mis-handle the JWT.
+    // Spreading the original payload (rather than re-listing fields) keeps any
+    // future claim — e.g. the user-login `identifier` — surviving renewal.
     const now = Math.floor(Date.now() / 1000);
     const exp = typeof payload.exp === 'number' ? payload.exp : 0;
     const config = getConfig();
     if (exp - now < config.jwt.renewThreshold) {
       const fresh = await sign(
         {
-          sub: String(payload.sub),
-          username: payload.username,
-          role: payload.role,
+          ...payload,
           iat: now,
           exp: now + config.jwt.expiresIn,
         },

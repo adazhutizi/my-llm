@@ -2,13 +2,34 @@ import { Hono } from 'hono';
 import {
   listRequestLogs,
   getRequestDetail,
+  getRequestLogOwnerId,
   getLogFilterOptions,
   runLogArchive,
 } from '../../db/repositories/logs.js';
 import { GatewayError } from '../../utils/errors.js';
 import { generateLogSummary, getCachedSummary } from '../../services/log-summary.js';
+import type { AuthContext } from '../../middleware/auth.js';
 
 export const adminLogs = new Hono();
+
+/**
+ * 密钥登录（role='user'）时强制把查询范围钉在该用户：覆盖（而非合并）客户端
+ * 传入的 userId 过滤，防止换参数越权看别人日志。管理员 token 返回 undefined，
+ * 路由行为不变。单一真相源：所有受限端点都经此收口。
+ */
+function scopedUserId(auth: AuthContext | undefined): number | undefined {
+  return auth?.adminRole === 'user' ? auth.userId : undefined;
+}
+
+/** 详情/小结的归属校验：该行不属于此用户（或无主/不存在）→ true（应拒绝）。 */
+async function logNotOwnedByScopedUser(
+  auth: AuthContext | undefined,
+  requestId: string,
+): Promise<boolean> {
+  if (auth?.adminRole !== 'user') return false;
+  const ownerId = await getRequestLogOwnerId(requestId);
+  return ownerId !== auth.userId;
+}
 
 // GET /admin/logs - query request logs with filters
 adminLogs.get('/', async (c) => {
@@ -17,7 +38,9 @@ adminLogs.get('/', async (c) => {
 
   const apiKeyId = c.req.query('apiKeyId') ? Number(c.req.query('apiKeyId')) : undefined;
   const appId = c.req.query('appId') ? Number(c.req.query('appId')) : undefined;
-  const userId = c.req.query('userId') ? Number(c.req.query('userId')) : undefined;
+  // 密钥登录强制覆盖：scoped 值优先于客户端传参（传别人的 userId 无效）。
+  const userId = scopedUserId(c.get('auth'))
+    ?? (c.req.query('userId') ? Number(c.req.query('userId')) : undefined);
   const groupId = c.req.query('groupId') ? Number(c.req.query('groupId')) : undefined;
   const model = c.req.query('model') || undefined;
   const statusCode = c.req.query('statusCode') ? Number(c.req.query('statusCode')) : undefined;
@@ -74,6 +97,10 @@ adminLogs.post('/:requestId/summary', async (c) => {
   if (!requestId) {
     return c.json({ error: 'requestId is required' }, 400);
   }
+  // 密钥登录只能给自己的日志生成小结（404 不透露别人 requestId 的存在性）。
+  if (await logNotOwnedByScopedUser(c.get('auth'), requestId)) {
+    return c.json({ error: 'Request not found' }, 404);
+  }
   let body: { force?: boolean } = {};
   try {
     body = await c.req.json();
@@ -96,6 +123,10 @@ adminLogs.get('/:requestId', async (c) => {
   const requestId = c.req.param('requestId');
   if (!requestId) {
     return c.json({ error: 'requestId is required' }, 400);
+  }
+  // 密钥登录只能看自己的日志详情（含明文请求头），越权 requestId 按 404 处理。
+  if (await logNotOwnedByScopedUser(c.get('auth'), requestId)) {
+    return c.json({ error: 'Request not found' }, 404);
   }
 
   const detail = await getRequestDetail(requestId);

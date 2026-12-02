@@ -1,12 +1,13 @@
 import bcrypt from 'bcrypt';
 import { sign, verify } from 'hono/jwt';
 import { getDb } from '../db/index.js';
-import { adminUsers } from '../db/schema.js';
+import { adminUsers, users } from '../db/schema.js';
 import { eq, and, like, sql, count } from 'drizzle-orm';
 import { formatUtcDateTime } from '../db/repositories/logs.js';
 import { likePattern } from '../db/repositories/like.js';
 import { getConfig } from '../config/index.js';
 import { createLogger } from '../utils/logger.js';
+import { validateApiKey } from './api-key.js';
 import crypto from 'crypto';
 
 const SALT_ROUNDS = 10;
@@ -19,7 +20,9 @@ function getLogger() {
 export interface AdminUser {
   id: number;
   username: string;
-  role: 'admin' | 'super_admin';
+  role: 'admin' | 'super_admin' | 'user';
+  /** 密钥登录（role='user'）时的网关用户标识（users.identifier，唯一锚点）。 */
+  identifier?: string;
 }
 
 export interface LoginResult {
@@ -72,6 +75,62 @@ export async function verifyPassword(
   return {
     token,
     user: { id: user.id, username: user.username, role: user.role },
+  };
+}
+
+// ── 密钥登录（用户标识 + 关联 API 密钥 → role='user' JWT）─────────────────
+//
+// 面向网关用户（users 表）的自助查看入口：登录后仅可查看自己的报表分析与
+// 请求日志（范围强制限定在该用户标识，见 adminAuthMiddleware 白名单 +
+// logs/reports 路由的 userId 覆盖）。验证语义：
+//   - identifier 按 users.identifier 唯一锚点查（username 可重名，不作凭据）；
+//   - 密钥是该用户关联的**任意** api_key（keyRecord.userId === user.id），
+//     不要求是某个特定 key——查询范围也限定在整个用户而非单 key；
+//   - 密钥有效性复用 validateApiKey（明文匹配 + status ∈ active/quota_exceeded
+//     + 过期拒绝），revoked/expired 密钥不能用于登录；
+//   - 用户 disabled 拒绝（quota_exceeded 只是额度用完，允许登录看日志）。
+// JWT 与管理员共用密钥/过期配置，但 role='user'、sub=users.id、附 identifier。
+export async function verifyUserKeyLogin(
+  identifier: string,
+  apiKey: string,
+): Promise<LoginResult | null> {
+  const db = getDb();
+
+  const [user] = await db
+    .select()
+    .from(users)
+    .where(eq(users.identifier, identifier))
+    .limit(1);
+
+  if (!user || user.status === 'disabled') return null;
+
+  const keyRecord = await validateApiKey(apiKey);
+  if (!keyRecord || keyRecord.userId !== user.id) return null;
+
+  const config = getConfig();
+  const now = Math.floor(Date.now() / 1000);
+
+  const token = await sign(
+    {
+      sub: String(user.id),
+      username: user.username,
+      role: 'user',
+      identifier: user.identifier,
+      iat: now,
+      exp: now + config.jwt.expiresIn,
+    },
+    config.jwt.secret,
+    'HS256',
+  );
+
+  return {
+    token,
+    user: {
+      id: user.id,
+      username: user.username,
+      role: 'user',
+      identifier: user.identifier,
+    },
   };
 }
 
