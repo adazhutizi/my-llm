@@ -622,7 +622,12 @@ export default function OverviewPage() {
                         ...(hasUsers ? [{ value: 'users', label: '全部用户' }] : []),
                         ...(hasApps ? [{ value: 'apps', label: '全部应用' }] : []),
                         ...(hasKeys ? [{ value: 'api_keys', label: '全部密钥' }] : []),
-                        ...(groups.length > 0 ? [{ value: 'none', label: '未归组' }] : []),
+                        // 「未归组」只对管理员有意义：分组管理员的用户列表已被
+                        // 服务端限定在辖管分组内，未归组用户（无 groupId）不可
+                        // 能出现在其配额卡片里，选项选了恒为空，故不显示。
+                        ...(groups.length > 0 && !isGroupAdmin
+                          ? [{ value: 'none', label: '未归组' }]
+                          : []),
                         ...groups.map((g) => ({ value: `group:${g.id}`, label: g.name })),
                       ]}
                       value={filter === 'all' ? '' : filter}
