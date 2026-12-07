@@ -70,6 +70,20 @@ function buildHeaders(extra?: Record<string, string>): Record<string, string> {
   return headers;
 }
 
+/**
+ * 抛真 Error（status 挂为属性），而非 `{message, status}` 纯对象。
+ * 全部 ~60 处调用方的错误提示都是 `err instanceof Error ? err.message :
+ * '兜底文案'` 写法——纯对象恒 false，后端返回的真实错误文案（如 404、
+ * 校验 400 的具体原因）会被吞掉，用户只见兜底文案不见原因，排障困难
+ * （2026-12 自助借调「申请失败不见原因」即此）。Error 实例同时保留
+ * `.status` 供需要判定状态码的调用方使用。
+ */
+function apiError(message: string, status: number): Error & ApiError {
+  const err = new Error(message) as Error & ApiError;
+  err.status = status;
+  return err;
+}
+
 async function fetchJSON<T>(path: string, options: RequestInit = {}): Promise<T> {
   const url = `${ADMIN_BASE}${path}`;
   const headers = buildHeaders(options.headers as Record<string, string>);
@@ -93,7 +107,7 @@ async function fetchJSON<T>(path: string, options: RequestInit = {}): Promise<T>
     if (hadToken && typeof window !== 'undefined') {
       window.location.assign('/dashboard/login');
     }
-    throw { message: '会话已过期，请重新登录', status: 401 } as ApiError;
+    throw apiError('会话已过期，请重新登录', 401);
   }
 
   if (!response.ok) {
@@ -104,7 +118,7 @@ async function fetchJSON<T>(path: string, options: RequestInit = {}): Promise<T>
     } catch {
       // ignore parse errors
     }
-    throw { message, status: response.status } as ApiError;
+    throw apiError(message, response.status);
   }
 
   if (response.status === 204) return undefined as T;
@@ -856,7 +870,7 @@ export async function streamAnalysisChat(opts: {
     if (hadToken && typeof window !== 'undefined') {
       window.location.assign('/dashboard/login');
     }
-    throw { message: '会话已过期，请重新登录', status: 401 } as ApiError;
+    throw apiError('会话已过期，请重新登录', 401);
   }
 
   if (!res.ok || !res.body) {
@@ -868,7 +882,7 @@ export async function streamAnalysisChat(opts: {
     } catch {
       // ignore parse errors
     }
-    throw { message, status: res.status } as ApiError;
+    throw apiError(message, res.status);
   }
 
   const reader = res.body.getReader();
@@ -896,7 +910,7 @@ export async function streamAnalysisChat(opts: {
     // abort(切换会话 / 新建 / 删除 / 清空)由外层 page.tsx 按 signal.aborted 判定
     // 跳过,这里原样放行不转译;其余中断统一转成中文友好提示。
     if (opts.signal?.aborted) throw err;
-    throw { message: '连接已中断，请重试', status: 0 } as ApiError;
+    throw apiError('连接已中断，请重试', 0);
   } finally {
     reader.releaseLock();
   }
