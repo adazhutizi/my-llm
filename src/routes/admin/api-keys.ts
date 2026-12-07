@@ -292,10 +292,16 @@ adminApiKeys.post('/:id/borrow', async (c) => {
 
   // 开始时间：默认立即（null）；可预约未来时刻（「提前设置」）。
   const startAtRaw = body.startAt as string | null | undefined;
-  const startAt = startAtRaw ? new Date(startAtRaw) : null;
-  if (startAt && (isNaN(startAt.getTime()) || startAt.getTime() < Date.now() - 60_000)) {
-    return c.json({ error: '借调开始时间不能早于当前时间' }, 400);
+  let startAt = startAtRaw ? new Date(startAtRaw) : null;
+  if (startAt && isNaN(startAt.getTime())) {
+    return c.json({ error: '借调开始时间格式不合法' }, 400);
   }
+  // 已过的开始时间归一化为「立即开始」而非报错：用户从填写到提交存在时间差
+  // （选好「现在」再浏览/填写其他字段，几分钟后提交就成了过去时刻），拒绝
+  // 对刚填完表单的用户不合理；过去的开始时刻语义上等价于立即开始
+  // （isBorrowActive 对已过开始时间本就判 active）。60s 容差内视为「现在」
+  // 原样保留（亚秒时钟偏差不影响展示口径）。
+  if (startAt && startAt.getTime() < Date.now() - 60_000) startAt = null;
 
   const expiresAtRaw = body.expiresAt as string | null | undefined;
   const expiresAt = expiresAtRaw ? new Date(expiresAtRaw) : null;

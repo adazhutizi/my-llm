@@ -548,7 +548,9 @@ describe('POST /admin/api-keys/:id/borrow - upstream borrow', () => {
     expect(called?.[1].borrowExpiresAt).toEqual(exp);
   });
 
-  it('rejects a start time in the past', async () => {
+  it('normalizes a past start time to immediate (null) instead of rejecting', async () => {
+    // 用户从填写到提交存在时间差：刚选的「现在」几分钟后提交就成了过去时刻，
+    // 拒绝对用户不合理；过去的开始时刻语义上等价于立即开始。
     mockedGetApiKeyById.mockResolvedValue(dedicatedKey as never);
     mockedProviderExists.mockResolvedValue(true);
 
@@ -558,8 +560,11 @@ describe('POST /admin/api-keys/:id/borrow - upstream borrow', () => {
       startAt: new Date(Date.now() - 86_400_000).toISOString(),
     });
 
-    expect(res.status).toBe(400);
-    expect(mockedSetApiKeyBorrow).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(mockedSetApiKeyBorrow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ borrowStartAt: null }),
+    );
   });
 
   it('rejects an expiry at or before the start time', async () => {

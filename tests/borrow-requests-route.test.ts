@@ -251,10 +251,16 @@ describe('POST /（发起借用申请）', () => {
     expect(mockedCreate).not.toHaveBeenCalled();
   });
 
-  it('startAt 早于当前时间 → 400', async () => {
+  it('startAt 已过 → 归一化为 null（同意后立即开始）而非 400', async () => {
+    // 用户从填写到提交的时间差：刚选的「现在」几分钟后提交就成了过去时刻，
+    // 拒绝不合理；过去的开始时刻语义上等价于立即开始（approve 侧照传亦同）。
     keyById({ 101: myKey, 202: theirKey });
+    mockedGetRequest.mockResolvedValue(pendingRequest());
     const res = await post({ ...validBody, startAt: past.toISOString() });
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(201);
+    expect(mockedCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ startAt: null }),
+    );
   });
 
   it('同一对密钥已有 pending 申请 → 400', async () => {

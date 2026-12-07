@@ -127,10 +127,15 @@ adminBorrowRequests.post('/', async (c) => {
   // 时间窗校验（口径同管理员借调）：startAt 可空（=同意后立即开始）；
   // expiresAt 必填——自助借出不宜不限期，到期自动回退，借出方无需惦记回收。
   const startAtRaw = body.startAt as string | null | undefined;
-  const startAt = startAtRaw ? new Date(startAtRaw) : null;
-  if (startAt && (isNaN(startAt.getTime()) || startAt.getTime() < Date.now() - 60_000)) {
-    return c.json({ error: '借用开始时间不能早于当前时间' }, 400);
+  let startAt = startAtRaw ? new Date(startAtRaw) : null;
+  if (startAt && isNaN(startAt.getTime())) {
+    return c.json({ error: '借用开始时间格式不合法' }, 400);
   }
+  // 已过的开始时间归一化为「同意后立即开始」而非报错：用户从填写到提交存在
+  // 时间差（选好「现在」再选目标密钥/到期档位，几分钟后提交就成了过去时刻），
+  // 拒绝对刚填完表单的用户不合理；过去的开始时刻语义上等价于立即开始
+  // （isBorrowActive 对已过开始时间本就判 active，approve 侧照传原值亦同）。
+  if (startAt && startAt.getTime() < Date.now() - 60_000) startAt = null;
   const expiresAtRaw = body.expiresAt as string | undefined;
   const expiresAt = expiresAtRaw ? new Date(expiresAtRaw) : null;
   if (!expiresAt || isNaN(expiresAt.getTime())) {

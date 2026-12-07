@@ -98,9 +98,11 @@ export function BorrowDialog({ open, onOpenChange, apiKey, onSaved }: BorrowDial
     return () => { cancelled = true; };
   }, [open, apiKey.id]);
 
-  /** 快捷档位基准：开始时间（datetime-local 是北京墙上钟）缺省=现在。 */
+  /** 快捷档位基准 = 开始时间与现在中较晚者（开始时间已过时按现在起算，
+   *  否则填充的到期时间也会在过去、被后端「到期必须晚于当前时间」拒绝）。 */
   function applyQuickDuration(ms: number) {
-    const base = startAt ? new Date(startAt + '+08:00') : new Date();
+    const start = startAt ? new Date(startAt + '+08:00') : new Date();
+    const base = start.getTime() > Date.now() ? start : new Date();
     setExpiresAt(toBeijingDateTimeLocal(new Date(base.getTime() + ms)));
   }
 

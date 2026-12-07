@@ -370,8 +370,12 @@ function CreateBorrowRequestDialog({
     ? targets.filter((t) => t.provider?.id === selectedKey.providerId)
     : [];
 
+  /** 快捷档位基准 = 开始时间与现在中较晚者：开始时间若已过（填写到点击的
+   *  时间差），按它起算的到期时间也会在过去，会被后端「到期必须晚于当前
+   *  时间」拒绝——以较晚者为基准保证填充的到期时间始终在未来。 */
   function applyQuickDuration(ms: number) {
-    const base = startAt ? new Date(startAt + '+08:00') : new Date();
+    const start = startAt ? new Date(startAt + '+08:00') : new Date();
+    const base = start.getTime() > Date.now() ? start : new Date();
     setExpiresAt(toBeijingDateTimeLocal(new Date(base.getTime() + ms)));
   }
 
@@ -389,13 +393,17 @@ function CreateBorrowRequestDialog({
       alert('请填写借用到期时间（到期后自动还原，无需惦记）');
       return;
     }
+    // 已过的开始时间不发送（=同意后立即开始）：后端同样会归一化，这里先截
+    // 断让两端口径一致，也避免「刚填的现在」因填写耗时变成过去时刻被拒。
+    const startEffective =
+      startAt && new Date(startAt + '+08:00').getTime() > Date.now() - 60_000 ? startAt + '+08:00' : undefined;
     setSaving(true);
     try {
       await createBorrowRequest({
         targetKeyId: parseInt(targetKeyId),
         sourceKeyId: parseInt(sourceKeyId),
         // datetime-local 按北京时间提交（与创建密钥/管理员借调同口径）
-        ...(startAt ? { startAt: startAt + '+08:00' } : {}),
+        ...(startEffective ? { startAt: startEffective } : {}),
         expiresAt: expiresAt + '+08:00',
         ...(note.trim() ? { note: note.trim() } : {}),
       });
