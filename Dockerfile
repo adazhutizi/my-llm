@@ -29,7 +29,12 @@ FROM node:24-alpine AS production
 # time_zone='+00:00'), and formatUtcDateTime uses getUTC* so it's independent
 # of the process timezone. Kept only so log/console timestamps read in Beijing
 # time (human convenience), not because any time logic depends on it.
-RUN apk add --no-cache tzdata
+# apk 走阿里云镜像源（官方 CDN 在部分网络下 TLS 失败，同 npm 用 npmmirror 的先例）。
+# 兼容两种官方路径形态：dl-cdn.../alpine/vX.Y/...（经典）与 cdn.../vX.Y/...（3.25 新 CDN）。
+RUN sed -i \
+  -e 's#https://\([a-z0-9.-]*\.\)\?alpinelinux\.org/alpine/#https://mirrors.aliyun.com/alpine/#g' \
+  -e 's#https://\([a-z0-9.-]*\.\)\?alpinelinux\.org/#https://mirrors.aliyun.com/alpine/#g' \
+  /etc/apk/repositories && apk add --no-cache tzdata
 ENV TZ=Asia/Shanghai
 
 RUN corepack enable && corepack prepare pnpm@12.26.0 --activate
