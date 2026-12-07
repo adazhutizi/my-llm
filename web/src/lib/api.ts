@@ -8,6 +8,9 @@ import type {
   CreateApiKeyResponse,
   UpdateApiKeyRequest,
   BorrowUpstreamRequest,
+  BorrowRequestItem,
+  BorrowTarget,
+  CreateBorrowRequestPayload,
   User,
   UserGroup,
   AdminUser,
@@ -285,6 +288,52 @@ export function borrowUpstreamKey(id: number, data: BorrowUpstreamRequest): Prom
 /** 手动还原一对一 key 的上游借调（幂等） */
 export function restoreUpstreamKey(id: number): Promise<ApiKey> {
   return fetchUnwrap<ApiKey>(`/api-keys/${id}/borrow`, { method: 'DELETE' });
+}
+
+// ── 自助借调申请（密钥登录用户之间协商借用，仅 role='user' 可用）────────────
+
+/** 我的两张申请列表：inbox=别人想借我的密钥；outbox=我发起的借用 */
+export function listBorrowRequests(): Promise<{ inbox: BorrowRequestItem[]; outbox: BorrowRequestItem[] }> {
+  return fetchUnwrap<{ inbox: BorrowRequestItem[]; outbox: BorrowRequestItem[] }>('/borrow-requests');
+}
+
+/** 可借用目标（其他用户名下的一对一密钥，脱敏）；providerId 可选过滤 */
+export function listBorrowTargets(providerId?: number): Promise<BorrowTarget[]> {
+  const qs = providerId != null ? `?providerId=${providerId}` : '';
+  return fetchUnwrap<BorrowTarget[]>(`/borrow-requests/targets${qs}`);
+}
+
+export function createBorrowRequest(data: CreateBorrowRequestPayload): Promise<BorrowRequestItem> {
+  return fetchUnwrap<BorrowRequestItem>('/borrow-requests', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+/** 同意借用（来源密钥主人）；replyNote 可选 */
+export function approveBorrowRequest(id: number, replyNote?: string): Promise<BorrowRequestItem> {
+  return fetchUnwrap<BorrowRequestItem>(`/borrow-requests/${id}/approve`, {
+    method: 'POST',
+    body: JSON.stringify(replyNote ? { replyNote } : {}),
+  });
+}
+
+/** 拒绝借用（来源密钥主人） */
+export function rejectBorrowRequest(id: number, replyNote?: string): Promise<BorrowRequestItem> {
+  return fetchUnwrap<BorrowRequestItem>(`/borrow-requests/${id}/reject`, {
+    method: 'POST',
+    body: JSON.stringify(replyNote ? { replyNote } : {}),
+  });
+}
+
+/** 撤回自己的待处理申请 */
+export function cancelBorrowRequest(id: number): Promise<BorrowRequestItem> {
+  return fetchUnwrap<BorrowRequestItem>(`/borrow-requests/${id}/cancel`, { method: 'POST' });
+}
+
+/** 提前结束已同意的借用（借出方收回 / 借入方归还） */
+export function terminateBorrowRequest(id: number): Promise<BorrowRequestItem> {
+  return fetchUnwrap<BorrowRequestItem>(`/borrow-requests/${id}/terminate`, { method: 'POST' });
 }
 
 // ── Admins ────────────────────────────────────────────────────────────────

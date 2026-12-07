@@ -18,6 +18,7 @@ import { models } from './routes/openai/models.js';
 import { imageGenerations } from './routes/openai/images-generations.js';
 import { messages } from './routes/anthropic/messages.js';
 import { adminApiKeys } from './routes/admin/api-keys.js';
+import { adminBorrowRequests } from './routes/admin/borrow-requests.js';
 import { adminUsers } from './routes/admin/users.js';
 import { adminUserGroups } from './routes/admin/user-groups.js';
 import { adminAdmins } from './routes/admin/admins.js';
@@ -93,6 +94,11 @@ app.route('/admin/auth', adminAuth);
 app.use('/admin/*', authMiddleware);
 app.use('/admin/*', adminAuthMiddleware);
 app.route('/admin/api-keys', adminApiKeys);
+// 自助借调申请（密钥登录 user 专属，见 routes/admin/borrow-requests.ts）。
+// Same reason as /admin/settings etc. below — adminQuotas' /:type/:id would
+// capture /admin/borrow-requests as type=borrow-requests. The more-specific
+// path must win.
+app.route('/admin/borrow-requests', adminBorrowRequests);
 app.route('/admin/users', adminUsers);
 // Registered before app.route('/admin', adminQuotas) for the same reason as
 // /admin/settings (app.ts comment above): adminQuotas is mounted at the /admin

@@ -410,6 +410,40 @@ describe('adminAuthMiddleware 密钥登录白名单', () => {
     expect(res.status).toBe(403);
   });
 
+  // ── 自助借调申请（roles 限定 user，GET+POST 都放行）──
+  it.each([
+    ['GET', '/admin/borrow-requests'],
+    ['GET', '/admin/borrow-requests/targets'],
+    ['POST', '/admin/borrow-requests'],
+    ['POST', '/admin/borrow-requests/9/approve'],
+    ['POST', '/admin/borrow-requests/9/reject'],
+    ['POST', '/admin/borrow-requests/9/cancel'],
+    ['POST', '/admin/borrow-requests/9/terminate'],
+  ])('user token 放行自助借调 %s %s', async (method, path) => {
+    const res = await gateApp(userAuth).request(path, {
+      method,
+      ...(method === 'POST' ? { headers: { 'Content-Type': 'application/json' }, body: '{}' } : {}),
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it.each([
+    ['GET'],
+    ['POST'],
+  ])('group_admin token 拒绝自助借调（%s /admin/borrow-requests）——roles 限定 user', async (method) => {
+    const groupAuth = { adminRole: 'group_admin' as const, adminGroupIds: [1], adminUsername: '组管' };
+    const res = await gateApp(groupAuth).request('/admin/borrow-requests', {
+      method,
+      ...(method === 'POST' ? { headers: { 'Content-Type': 'application/json' }, body: '{}' } : {}),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it('user token 拒绝前缀串路由 /admin/borrow-requestsfoo', async () => {
+    const res = await gateApp(userAuth).request('/admin/borrow-requestsfoo');
+    expect(res.status).toBe(403);
+  });
+
   it('管理员 token 不受限（任意管理路径放行）', async () => {
     const res = await gateApp({ adminRole: 'admin' as const }).request('/admin/users');
     expect(res.status).toBe(200);

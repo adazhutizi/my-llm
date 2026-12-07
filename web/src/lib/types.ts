@@ -136,6 +136,53 @@ export interface BorrowUpstreamRequest {
   note?: string;
 }
 
+// ── 自助借调申请（密钥登录用户之间协商借用，2026-12）──────────────────────
+
+export type BorrowRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled' | 'terminated';
+
+export interface BorrowRequestItem {
+  id: number;
+  requesterUserId: number;
+  targetKeyId: number;
+  sourceKeyId: number;
+  status: BorrowRequestStatus;
+  note: string | null;
+  replyNote: string | null;
+  /** 期望开始时间（null=同意后立即开始）。 */
+  startAt: string | null;
+  /** 到期时间（自助借出必填，到期自动回退）。 */
+  expiresAt: string;
+  handledAt: string | null;
+  handledBy: number | null;
+  createdAt: string;
+  requester: { id: number; username: string; identifier: string } | null;
+  /** 申请者的一对一密钥（借调落在它上面）。 */
+  targetKey: { id: number; name: string } | null;
+  /** 被借用的一对一密钥。 */
+  sourceKey: { id: number; name: string; userId: number | null } | null;
+}
+
+/** 可借用目标（其他用户名下的一对一密钥，脱敏）。 */
+export interface BorrowTarget {
+  id: number;
+  name: string;
+  status: 'active' | 'revoked' | 'expired' | 'quota_exceeded';
+  provider: { id: number; name: string } | null;
+  owner: { id: number; username: string; identifier: string } | null;
+}
+
+export interface CreateBorrowRequestPayload {
+  /** 申请者自己的一对一密钥。 */
+  targetKeyId: number;
+  /** 要借用的一对一密钥（他人名下）。 */
+  sourceKeyId: number;
+  /** ISO；缺省 = 同意后立即开始。 */
+  startAt?: string;
+  /** ISO；必填——自助借出不宜不限期。 */
+  expiresAt: string;
+  note?: string;
+}
+
 // ── Users ─────────────────────────────────────────────────────────────────
 
 export interface User {

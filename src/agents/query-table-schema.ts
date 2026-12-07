@@ -276,6 +276,30 @@ export const QUERYABLE_TABLES: readonly TableMeta[] = [
     ],
   },
   {
+    name: 'borrow_requests',
+    desc: '用户自助借调申请（密钥登录用户之间自行协商借用一对一密钥的上游凭证；同意后借调写在 api_keys.borrowed_* 上，本表只记流程）',
+    columns: [
+      { name: 'id', kind: 'bigint', desc: '行 id' },
+      { name: 'requester_user_id', kind: 'bigint', desc: '申请者用户 id（发起借用的人）' },
+      { name: 'target_key_id', kind: 'bigint', desc: '申请者的一对一密钥 id（借调落在它上面）' },
+      { name: 'source_key_id', kind: 'bigint', desc: '被借用的一对一密钥 id（凭证来源，其主人为审批人）' },
+      {
+        name: 'status',
+        kind: 'enum',
+        enumValues: ['pending', 'approved', 'rejected', 'cancelled', 'terminated'],
+        desc: '状态：pending=待处理，approved=已同意，rejected=已拒绝，cancelled=申请者已取消，terminated=同意后提前结束',
+      },
+      { name: 'note', kind: 'string', desc: '申请说明，可空' },
+      { name: 'reply_note', kind: 'string', desc: '处理回复，可空' },
+      { name: 'start_at', kind: 'datetime', desc: '期望开始时间（空=同意后立即开始），可空' },
+      { name: 'expires_at', kind: 'datetime', desc: '到期时间（到期自动回退原凭证）' },
+      { name: 'handled_at', kind: 'datetime', desc: '处理时间，可空' },
+      { name: 'handled_by', kind: 'bigint', desc: '处理人用户 id，可空' },
+      { name: 'created_at', kind: 'datetime', desc: '申请时间' },
+      { name: 'updated_at', kind: 'datetime', desc: '更新时间' },
+    ],
+  },
+  {
     name: 'system_settings',
     desc: '系统设置键值表（运行时配置）',
     columns: [
@@ -376,6 +400,10 @@ export const JOIN_RELATIONS: readonly JoinRelation[] = [
   { a: 'apps', aCol: 'owner_id', b: 'users', bCol: 'id', desc: '应用所有者' },
   { a: 'app_users', aCol: 'app_id', b: 'apps', bCol: 'id', desc: '终端用户所属应用' },
   { a: 'features', aCol: 'app_id', b: 'apps', bCol: 'id', desc: '功能维度所属应用' },
+  // ── borrow_requests（自助借调申请）──
+  { a: 'borrow_requests', aCol: 'requester_user_id', b: 'users', bCol: 'id', desc: '借调申请的申请者' },
+  { a: 'borrow_requests', aCol: 'target_key_id', b: 'api_keys', bCol: 'id', desc: '借调申请落在的一对一密钥（申请者的）' },
+  { a: 'borrow_requests', aCol: 'source_key_id', b: 'api_keys', bCol: 'id', desc: '借调申请的凭证来源一对一密钥（被借用的）' },
   // ── string-name associations (NOT id; value matches a unique string column) ──
   { a: 'usage_records', aCol: 'model', b: 'virtual_models', bCol: 'model_id', desc: '用量桶的虚拟模型名 → 虚拟模型定义' },
   { a: 'usage_records', aCol: 'provider', b: 'providers', bCol: 'name', desc: '用量桶的服务商名 → 服务商配置' },

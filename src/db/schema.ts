@@ -416,6 +416,54 @@ export const adminGroupAssignments = mysqlTable(
   }),
 );
 
+// ─── borrow_requests ──────────────────────────────────────────────────────────
+// 用户自助借调申请（2026-12）：密钥登录用户（role='user'）之间自行协商借调——
+// 申请者指定自己的一对一密钥（target_key_id，借调落在它上面）与他人的一对一
+// 密钥（source_key_id，凭证来源），来源密钥的主人登录后在 API 密钥页看到
+// 申请、同意或拒绝；同意 = 把申请的时间窗与凭证快照写入 target 的借用字段
+// 组（borrow_mode='passthrough'），与管理员借调共用同一生效/惰性恢复机制。
+// 申请只是流程记录：凭证快照在同意时刻写入 api_keys.borrowed_*，之后管理员
+// 换绑/还原/regenerate 等清借调的动作**不回写本表**——借调是否仍生效以
+// api_keys.borrowed_* 的实时状态为准（handled_by 记录处理人 users.id）。
+export const borrowRequests = mysqlTable(
+  'borrow_requests',
+  {
+    id: bigint('id', { mode: 'number', unsigned: true }).primaryKey().autoincrement(),
+    // 申请者（发起借用的人）users.id
+    requesterUserId: bigint('requester_user_id', { mode: 'number', unsigned: true }).notNull(),
+    // 申请者的一对一密钥（借调落在它上面）api_keys.id
+    targetKeyId: bigint('target_key_id', { mode: 'number', unsigned: true }).notNull(),
+    // 被借用的一对一密钥（凭证来源；其主人 = 审批人）api_keys.id
+    sourceKeyId: bigint('source_key_id', { mode: 'number', unsigned: true }).notNull(),
+    // pending=待处理；approved=已同意（借调已写入）；rejected=已拒绝；
+    // cancelled=申请者已取消；terminated=同意后经申请入口提前结束
+    status: mysqlEnum('status', ['pending', 'approved', 'rejected', 'cancelled', 'terminated'])
+      .notNull()
+      .default('pending'),
+    // 申请说明（申请者填写）
+    note: varchar('note', { length: 200 }),
+    // 处理回复（审批人填写，可空）
+    replyNote: varchar('reply_note', { length: 200 }),
+    // 期望开始时间（空=同意后立即开始），语义同 api_keys.borrow_started_at
+    startAt: datetime('start_at'),
+    // 到期时间（必填：自助借出不宜不限期），到期惰性恢复回原凭证
+    expiresAt: datetime('expires_at').notNull(),
+    // 处理时间
+    handledAt: datetime('handled_at'),
+    // 处理人 users.id（同意/拒绝=来源密钥主人；取消=申请者；终止=任一方）
+    handledBy: bigint('handled_by', { mode: 'number', unsigned: true }),
+    createdAt: datetime('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: datetime('updated_at').notNull().default(sql`CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    requesterIdx: index('idx_borrow_requests_requester').on(table.requesterUserId),
+    // 收件箱查询：来源密钥主人的待处理申请（join api_keys 后按 user_id 过滤，
+    // 此索引加速按来源密钥的反查）
+    sourceIdx: index('idx_borrow_requests_source_key').on(table.sourceKeyId),
+    statusIdx: index('idx_borrow_requests_status').on(table.status),
+  }),
+);
+
 // ─── system_settings ─────────────────────────────────────────────────────────
 
 // Generic key-value store for runtime-configurable system settings (the admin
@@ -454,6 +502,7 @@ export const schema = {
   requestDetails,
   adminUsers,
   adminGroupAssignments,
+  borrowRequests,
   systemSettings,
 };
 

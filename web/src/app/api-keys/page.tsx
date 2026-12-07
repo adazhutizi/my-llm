@@ -42,6 +42,7 @@ import { QuotaIndicator } from '@/components/quota-indicator';
 import { ModelPolicyDialog } from '@/components/model-policy-dialog';
 import { UaPolicyDialog } from '@/components/ua-policy-dialog';
 import { BorrowDialog } from '@/components/borrow-dialog';
+import { SelfBorrowPanel } from '@/components/self-borrow-panel';
 import { formatDate, formatDateTime, toBeijingDateTimeLocal } from '@/lib/utils';
 import { useAuth, isScopedViewer } from '@/lib/auth';
 
@@ -588,6 +589,10 @@ export default function ApiKeysPage() {
   return (
     <AppLayout>
       <div className="space-y-6">
+        {/* 自助借调（密钥登录 role='user' 专属）：收到的申请提示 + 发起入口。
+            管理员/分组管理员不渲染（组件内部按角色判定）。 */}
+        <SelfBorrowPanel />
+
         <div className="flex justify-end">
           {!isUserViewer && <Button onClick={() => setShowCreate(true)}>创建密钥</Button>}
         </div>

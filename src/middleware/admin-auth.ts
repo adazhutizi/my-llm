@@ -29,6 +29,12 @@ const VIEWER_ALLOWED: {
   // UA 名单与限流配置查询：仅 targetType=api_key + 归属校验（路由内收口）。
   { prefix: '/admin/ua-policies', methods: ['GET'] },
   { prefix: '/admin/rate-limits', methods: ['GET'] },
+  // ── 密钥登录 user 专属：自助借调申请（2026-12）──
+  // 用户之间自行协商借用一对一密钥的上游凭证：GET 查两张申请列表（收到/
+  // 发出）与可借用目标，POST 发起/同意/拒绝/撤回/提前结束。roles 限定
+  // user——分组管理员名下没有自己的密钥（无申请主体），管理员有直接借调
+  // 权限，均不放行；归属校验（target 归申请者 / source 归审批人）在路由内。
+  { prefix: '/admin/borrow-requests', methods: ['GET', 'POST'], roles: ['user'] },
   // ── 分组管理员专属（概览页数据源；密钥登录 user 无概览，不放行）──
   // /admin/usage 只放行 overview/trends 两个**精确端点**（不使用前缀通配）：
   // 同前缀其余端点（by-app/by-feature/by-app-user/by-model 等）无 groupIds
@@ -80,7 +86,7 @@ export async function adminAuthMiddleware(c: Context, next: Next) {
     if (!allowed) {
       const hint =
         auth.adminRole === 'user'
-          ? '密钥登录账户仅可查看自己的报表、日志与密钥配置'
+          ? '密钥登录账户仅可查看自己的报表、日志、密钥配置，以及使用自助借调'
           : '分组管理员仅可查看概览与所辖分组成员的报表、日志与密钥配置';
       return c.json({ error: hint }, 403);
     }
