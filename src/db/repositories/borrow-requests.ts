@@ -81,32 +81,44 @@ export async function getBorrowRequestById(id: number): Promise<BorrowRequestVie
 }
 
 /**
- * 已终结申请的可见窗口（天）：rejected/cancelled/terminated（以及借期已自然
- * 过期的 approved）在列表显示这些天后不再返回——申请是流程记录，终结后无
- * 待办也无操作入口，长期堆挂在「发出的申请/已处理」列表只添噪音。两条例外
- * 永远可见（见 isBorrowRequestVisible）：pending 有待办；approved 且借期未过
- * 还有「提前归还/收回」操作。库里数据不删（智能分析仍可查历史）。
+ * 已终结申请的可见窗口：终结后无待办也无操作入口，长期堆挂在「发出的申请/
+ * 已处理」列表只添噪音，按**各自的终结时刻**短暂留痕后不再返回：
+ * - 撤回（cancelled）：撤销时刻起最多 `15 分钟`（给操作者一个确认反馈）；
+ * - 其余终结（rejected/terminated 按处理时刻、approved 借期已过按过期时刻）：
+ *   `1 天` 供对方回看结果。
+ * 两条例外永远可见（见 isBorrowRequestVisible）：pending 有待办；approved 且
+ * 借期未过还有「提前归还/收回」操作。库里数据不删（智能分析仍可查历史）。
  */
-export const BORROW_REQUEST_VISIBLE_DAYS = 30;
+export const BORROW_REQUEST_CANCELLED_VISIBLE_MS = 15 * 60_000;
+export const BORROW_REQUEST_SETTLED_VISIBLE_MS = 24 * 3_600_000;
 
 /**
  * 单条申请在用户列表中是否可见（inbox/outbox 共用，单一真相源）：
  * - pending：永可见（双方有待办：申请方可撤回、审批方可处理）；
  * - approved 且借期未过：可见（双方有「提前归还/收回」入口）；
  *   借期已过的 approved 视同已终结（借调早被惰性恢复回原凭证）；
- * - 其余已终结（rejected/cancelled/terminated/过期 approved）：近
- *   BORROW_REQUEST_VISIBLE_DAYS 天内留痕可见，之后不再返回。
+ * - cancelled：**撤销时刻**（handledAt）起 15 分钟内可见；
+ * - rejected/terminated：**处理时刻**（handledAt）起 1 天内可见；
+ *   过期 approved：**过期时刻**（expiresAt）起 1 天内可见。
+ * 窗口一律以终结时刻为基准（非创建时刻）：创建多日后才被处理/过期的申请，
+ * 按创建时刻算窗口会在处理前就过期，对方将永远看不到结果。handledAt 理论
+ * 恒非空（transition 时写 UTC_TIMESTAMP()），null 时防御性回退 createdAt。
  */
 export function isBorrowRequestVisible(
   status: BorrowRequestStatus,
   createdAt: Date,
+  handledAt: Date | null,
   expiresAt: Date,
   now: Date = new Date(),
 ): boolean {
   if (status === 'pending') return true;
   if (status === 'approved' && expiresAt.getTime() > now.getTime()) return true;
-  const cutoff = now.getTime() - BORROW_REQUEST_VISIBLE_DAYS * 86_400_000;
-  return createdAt.getTime() >= cutoff;
+  if (status === 'cancelled') {
+    const settledAt = handledAt ?? createdAt;
+    return settledAt.getTime() + BORROW_REQUEST_CANCELLED_VISIBLE_MS > now.getTime();
+  }
+  const settledAt = status === 'approved' ? expiresAt : (handledAt ?? createdAt);
+  return settledAt.getTime() + BORROW_REQUEST_SETTLED_VISIBLE_MS > now.getTime();
 }
 
 /**
@@ -142,8 +154,8 @@ export async function listBorrowRequestsForUser(
       .limit(200),
   ]);
   return {
-    inbox: inbox.filter((r) => isBorrowRequestVisible(r.status, r.createdAt, r.expiresAt)),
-    outbox: outbox.filter((r) => isBorrowRequestVisible(r.status, r.createdAt, r.expiresAt)),
+    inbox: inbox.filter((r) => isBorrowRequestVisible(r.status, r.createdAt, r.handledAt, r.expiresAt)),
+    outbox: outbox.filter((r) => isBorrowRequestVisible(r.status, r.createdAt, r.handledAt, r.expiresAt)),
   };
 }
 
