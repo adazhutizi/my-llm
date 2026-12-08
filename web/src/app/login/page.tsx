@@ -36,7 +36,7 @@ export default function LoginPage() {
       // /reports；分组管理员（role='group_admin'）有概览（数据端点已放行
       // 并收口到辖组成员），与管理员一样落 `/`。
       const user = await login(username, password);
-      router.replace(user.role === 'user' ? '/reports' : '/');
+      router.replace(user.role === 'user' ? '/api-keys' : '/');
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败，请重试');
     } finally {

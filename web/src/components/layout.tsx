@@ -80,7 +80,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
   // 受限查看者只能打开自己的可见页面——其余页面的数据端点对其 403，直接弹回
   // 落地页而非报错（与后端路由白名单互为镜像）。分组管理员多一个概览页且
-  // 落地页是 `/`；密钥登录（user）落地 `/reports`。
+  // 落地页是 `/`；密钥登录（user）落地 `/api-keys`（密钥管理与自助借调的
+  // 主战场，2026-12 自 /reports 改）。
   useEffect(() => {
     if (isLoading || !isAuthenticated || !isUserViewer) return;
     const allowed =
@@ -90,7 +91,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       currentPath.startsWith('/logs') ||
       currentPath.startsWith('/api-keys');
     if (!allowed) {
-      router.replace(isGroupAdmin ? '/' : '/reports');
+      router.replace(isGroupAdmin ? '/' : '/api-keys');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoading, isAuthenticated, isUserViewer, isGroupAdmin, pathname]);
