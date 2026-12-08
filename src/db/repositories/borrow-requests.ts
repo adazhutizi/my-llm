@@ -81,10 +81,41 @@ export async function getBorrowRequestById(id: number): Promise<BorrowRequestVie
 }
 
 /**
+ * 已终结申请的可见窗口（天）：rejected/cancelled/terminated（以及借期已自然
+ * 过期的 approved）在列表显示这些天后不再返回——申请是流程记录，终结后无
+ * 待办也无操作入口，长期堆挂在「发出的申请/已处理」列表只添噪音。两条例外
+ * 永远可见（见 isBorrowRequestVisible）：pending 有待办；approved 且借期未过
+ * 还有「提前归还/收回」操作。库里数据不删（智能分析仍可查历史）。
+ */
+export const BORROW_REQUEST_VISIBLE_DAYS = 30;
+
+/**
+ * 单条申请在用户列表中是否可见（inbox/outbox 共用，单一真相源）：
+ * - pending：永可见（双方有待办：申请方可撤回、审批方可处理）；
+ * - approved 且借期未过：可见（双方有「提前归还/收回」入口）；
+ *   借期已过的 approved 视同已终结（借调早被惰性恢复回原凭证）；
+ * - 其余已终结（rejected/cancelled/terminated/过期 approved）：近
+ *   BORROW_REQUEST_VISIBLE_DAYS 天内留痕可见，之后不再返回。
+ */
+export function isBorrowRequestVisible(
+  status: BorrowRequestStatus,
+  createdAt: Date,
+  expiresAt: Date,
+  now: Date = new Date(),
+): boolean {
+  if (status === 'pending') return true;
+  if (status === 'approved' && expiresAt.getTime() > now.getTime()) return true;
+  const cutoff = now.getTime() - BORROW_REQUEST_VISIBLE_DAYS * 86_400_000;
+  return createdAt.getTime() >= cutoff;
+}
+
+/**
  * 用户视角的申请双列表：
  * - inbox（收到的）：来源密钥的主人是我 —— 别人想借用我的密钥，待我同意/拒绝；
  * - outbox（发出的）：申请者是我 —— 我向别人发起的借用及其状态。
- * 申请量小（单用户 pending 上限 20，见路由），各取最近 50 条不分页。
+ * 申请量小（单用户 pending 上限 20，见路由），各取最近 200 条后按
+ * isBorrowRequestVisible 在 JS 侧过滤可见窗口（取多于显示上限，避免过滤后
+ * 列表被老记录挤掉新记录）。
  */
 export async function listBorrowRequestsForUser(
   userId: number,
@@ -99,7 +130,7 @@ export async function listBorrowRequestsForUser(
       .leftJoin(sourceKeys, eq(borrowRequests.sourceKeyId, sourceKeys.id))
       .where(eq(borrowRequests.requesterUserId, userId))
       .orderBy(desc(borrowRequests.createdAt))
-      .limit(50),
+      .limit(200),
     db
       .select(requestSelect)
       .from(borrowRequests)
@@ -108,9 +139,12 @@ export async function listBorrowRequestsForUser(
       .leftJoin(targetKeys, eq(borrowRequests.targetKeyId, targetKeys.id))
       .where(eq(sourceKeys.userId, userId))
       .orderBy(desc(borrowRequests.createdAt))
-      .limit(50),
+      .limit(200),
   ]);
-  return { inbox, outbox };
+  return {
+    inbox: inbox.filter((r) => isBorrowRequestVisible(r.status, r.createdAt, r.expiresAt)),
+    outbox: outbox.filter((r) => isBorrowRequestVisible(r.status, r.createdAt, r.expiresAt)),
+  };
 }
 
 /** 可借用目标（发起申请的下拉数据源）：其他用户名下的一对一密钥。 */
