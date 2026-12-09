@@ -110,15 +110,17 @@ adminBorrowRequests.post('/', async (c) => {
   if (source.userId === userId) {
     return c.json({ error: '不能借用自己的一对一密钥' }, 400);
   }
-  // 同服务商限制（防呆，同管理员借调的默认口径）：自助透传借用要求两把密钥
-  // 绑定同一家服务商——跨服务商透传的协议兼容性（如 OpenAI 协议请求打到
-  // Anthropic 端点直接 4xx）普通用户无从判断，需要网关协议转换的场景应联系
-  // 管理员用手动指定服务商方式借调。
-  if (source.providerId !== target.providerId) {
+  // 同服务商限制（防呆，同管理员借调的默认口径）：跨服务商透传的协议兼容性
+  // （如 OpenAI 协议请求打到 Anthropic 端点直接 4xx）默认不由网关把关，须
+  // 申请方显式确认——body.allowCrossProvider===true 时放行并把标志随申请落库
+  // （approve 据此跳过「生效快照与服务商一致」校验）；需要网关协议转换的
+  // 场景仍应联系管理员用手动指定服务商方式借调。
+  const allowCrossProvider = body.allowCrossProvider === true;
+  if (!allowCrossProvider && source.providerId !== target.providerId) {
     return c.json(
       {
         error:
-          '只能借用与服务商相同的一对一密钥（跨服务商透传需确认协议兼容，请与管理员联系）',
+          '只能借用与服务商相同的一对一密钥；如确认客户端调用方式与借来上游兼容，请勾选「允许选择不同服务商的密钥」后重试；需网关自动协议转换请与管理员联系',
       },
       400,
     );
@@ -168,6 +170,7 @@ adminBorrowRequests.post('/', async (c) => {
     note,
     startAt,
     expiresAt,
+    crossProvider: allowCrossProvider,
   });
   const created = await getBorrowRequestById(id);
   return c.json({ data: created }, 201);
@@ -252,12 +255,15 @@ adminBorrowRequests.post('/:id/approve', async (c) => {
     return c.json({ error: '您的密钥未配置上游凭证，无法借出' }, 400);
   }
   // 批准时刻再按「生效凭证」校验同服务商：申请时按绑定服务商校验过，但来源
-  // 此刻可能正处于跨服务商借调中（生效凭证=别家），透传过去必撞协议墙。
-  if (effectiveProviderId !== target.providerId) {
+  // 此刻可能正处于跨服务商借调中（生效凭证=别家）。申请方发起时已显式确认
+  // 跨服务商（crossProvider=true）的申请放行——透传兼容性由申请方自担（同
+  // 管理员借调的 allowCrossProvider 语义）；未确认的申请仍拒，提示先还原或
+  // 拒绝并让申请方重新发起跨服务商申请。
+  if (!req.crossProvider && effectiveProviderId !== target.providerId) {
     return c.json(
       {
         error:
-          '您的密钥当前生效的凭证属于另一家服务商，与申请方密钥不匹配，无法透传借用（请先还原自己的借调，或拒绝该申请）',
+          '您的密钥当前生效的凭证属于另一家服务商，与申请方密钥不匹配，无法透传借用（请先还原自己的借调，或拒绝该申请；对方可重新发起并勾选跨服务商确认）',
       },
       400,
     );

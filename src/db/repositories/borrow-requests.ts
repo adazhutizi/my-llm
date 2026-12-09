@@ -24,6 +24,8 @@ export interface BorrowRequestView {
   startAt: Date | null;
   /** 到期时间（必填：自助借出不宜不限期）。 */
   expiresAt: Date;
+  /** 申请方发起时显式确认跨服务商借用（approve 据此跳过快照同服务商校验）。 */
+  crossProvider: boolean;
   handledAt: Date | null;
   handledBy: number | null;
   createdAt: Date;
@@ -46,6 +48,7 @@ const requestSelect = {
   replyNote: borrowRequests.replyNote,
   startAt: borrowRequests.startAt,
   expiresAt: borrowRequests.expiresAt,
+  crossProvider: borrowRequests.crossProvider,
   handledAt: borrowRequests.handledAt,
   handledBy: borrowRequests.handledBy,
   createdAt: borrowRequests.createdAt,
@@ -211,6 +214,8 @@ export interface CreateBorrowRequestParams {
   /** null=同意后立即开始。 */
   startAt: Date | null;
   expiresAt: Date;
+  /** 申请方显式确认跨服务商借用（缺省 false=仅同服务商）。 */
+  crossProvider: boolean;
 }
 
 export async function createBorrowRequest(params: CreateBorrowRequestParams): Promise<number> {
@@ -224,6 +229,7 @@ export async function createBorrowRequest(params: CreateBorrowRequestParams): Pr
     // UTC 墙上钟字面量，与 api_keys.borrow_* 同口径（session 钉死 UTC）。
     startAt: params.startAt === null ? null : sql`${formatUtcDateTime(params.startAt)}`,
     expiresAt: sql`${formatUtcDateTime(params.expiresAt)}`,
+    crossProvider: params.crossProvider,
   });
   return res[0].insertId;
 }

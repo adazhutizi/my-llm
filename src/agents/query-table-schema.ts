@@ -293,6 +293,7 @@ export const QUERYABLE_TABLES: readonly TableMeta[] = [
       { name: 'reply_note', kind: 'string', desc: '处理回复，可空' },
       { name: 'start_at', kind: 'datetime', desc: '期望开始时间（空=同意后立即开始），可空' },
       { name: 'expires_at', kind: 'datetime', desc: '到期时间（到期自动回退原凭证）' },
+      { name: 'cross_provider', kind: 'bool', desc: '申请方是否显式确认跨服务商借用（透传兼容性自担）' },
       { name: 'handled_at', kind: 'datetime', desc: '处理时间，可空' },
       { name: 'handled_by', kind: 'bigint', desc: '处理人用户 id，可空' },
       { name: 'created_at', kind: 'datetime', desc: '申请时间' },

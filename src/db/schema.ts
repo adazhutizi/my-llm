@@ -448,6 +448,9 @@ export const borrowRequests = mysqlTable(
     startAt: datetime('start_at'),
     // 到期时间（必填：自助借出不宜不限期），到期惰性恢复回原凭证
     expiresAt: datetime('expires_at').notNull(),
+    // 申请方发起时显式确认跨服务商借用（透传协议兼容性自担）——批准时刻
+    // 据此跳过「生效快照与服务商一致」校验；缺省 false=仅同服务商申请。
+    crossProvider: boolean('cross_provider').notNull().default(false),
     // 处理时间
     handledAt: datetime('handled_at'),
     // 处理人 users.id（同意/拒绝=来源密钥主人；取消=申请者；终止=任一方）

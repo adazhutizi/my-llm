@@ -113,6 +113,7 @@ function pendingRequest(partial: Partial<BorrowRequestView> = {}): BorrowRequest
     replyNote: null,
     startAt: null,
     expiresAt: future,
+    crossProvider: false,
     handledAt: null,
     handledBy: null,
     createdAt: new Date(),
@@ -234,11 +235,18 @@ describe('POST /（发起借用申请）', () => {
     expect(((await res.json()) as { error: string }).error).toContain('自己');
   });
 
-  it('source 跨服务商 → 400（自助仅同服务商透传）', async () => {
+  it('source 跨服务商：缺省 400，显式 allowCrossProvider=true 放行且标志落库', async () => {
     keyById({ 101: myKey, 202: { ...theirKey, providerId: 7 } });
-    const res = await post(validBody);
-    expect(res.status).toBe(400);
-    expect(((await res.json()) as { error: string }).error).toContain('服务商');
+    mockedGetRequest.mockResolvedValue(pendingRequest({ crossProvider: true }));
+    // 缺省拒绝（防呆，同管理员借调）
+    const res1 = await post(validBody);
+    expect(res1.status).toBe(400);
+    expect(((await res1.json()) as { error: string }).error).toContain('服务商');
+    expect(mockedCreate).not.toHaveBeenCalled();
+    // 显式确认后放行，crossProvider 随申请落库（approve 据此跳过快照校验）
+    const res2 = await post({ ...validBody, allowCrossProvider: true });
+    expect(res2.status).toBe(201);
+    expect(mockedCreate).toHaveBeenCalledWith(expect.objectContaining({ crossProvider: true }));
   });
 
   it('expiresAt 缺失 / 已过 / 早于 startAt → 400', async () => {
@@ -292,6 +300,7 @@ describe('POST /（发起借用申请）', () => {
       note: '借用一小时',
       startAt: expect.any(Date),
       expiresAt: expect.any(Date),
+      crossProvider: false,
     });
   });
 });
@@ -335,8 +344,7 @@ describe('POST /:id/approve（来源密钥主人同意）', () => {
     expect(res.status).toBe(400);
   });
 
-  it('来源当前生效凭证跨服务商（正借调中）→ 400', async () => {
-    mockedGetRequest.mockResolvedValue(pendingRequest());
+  it('来源当前生效凭证跨服务商（正借调中）：未确认申请 400，已确认（crossProvider=true）放行', async () => {
     keyById({ 101: myKey, 202: theirKey });
     mockedSnapshot.mockResolvedValue({
       providerId: 5,
@@ -347,9 +355,19 @@ describe('POST /:id/approve（来源密钥主人同意）', () => {
       borrowStartedAt: past,
       borrowExpiresAt: future,
     });
-    const res = await approve();
-    expect(res.status).toBe(400);
+    // 申请方未确认跨服务商（申请时两把密钥同服务商，但来源此刻正借别家）
+    mockedGetRequest.mockResolvedValueOnce(pendingRequest({ crossProvider: false }));
+    const res1 = await approve();
+    expect(res1.status).toBe(400);
     expect(mockedSetBorrow).not.toHaveBeenCalled();
+    // 申请方发起时已显式确认跨服务商 → 放行，借出别家生效凭证
+    mockedGetRequest.mockResolvedValueOnce(pendingRequest({ crossProvider: true }));
+    const res2 = await approve();
+    expect(res2.status).toBe(200);
+    expect(mockedSetBorrow).toHaveBeenCalledWith(
+      101,
+      expect.objectContaining({ borrowedUpstreamKey: 'sk-other', borrowedProviderId: 7 }),
+    );
   });
 
   it('同意 → 写入 passthrough 借调（时间窗=申请的，快照=来源当前生效凭证）', async () => {

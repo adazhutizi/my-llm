@@ -152,6 +152,8 @@ export interface BorrowRequestItem {
   startAt: string | null;
   /** 到期时间（自助借出必填，到期自动回退）。 */
   expiresAt: string;
+  /** 申请方发起时显式确认跨服务商借用。 */
+  crossProvider: boolean;
   handledAt: string | null;
   handledBy: number | null;
   createdAt: string;
@@ -181,6 +183,8 @@ export interface CreateBorrowRequestPayload {
   /** ISO；必填——自助借出不宜不限期。 */
   expiresAt: string;
   note?: string;
+  /** 显式确认跨服务商借用（缺省仅同服务商；透传兼容性自担）。 */
+  allowCrossProvider?: boolean;
 }
 
 // ── Users ─────────────────────────────────────────────────────────────────

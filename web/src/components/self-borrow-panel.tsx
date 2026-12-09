@@ -225,6 +225,7 @@ function SelfBorrowPanelInner() {
               <span>
                 向 <span className="font-medium">{req.sourceKey?.name ?? `密钥 #${req.sourceKeyId}`}</span> 借用
                 （落在 <span className="font-medium">{req.targetKey?.name ?? `密钥 #${req.targetKeyId}`}</span>）
+                {req.crossProvider && <Badge variant="outline" className="ml-1 text-xs">跨服务商</Badge>}
               </span>
               <span className="text-xs text-muted-foreground">{timeWindow(req)}</span>
               {req.replyNote && (
@@ -333,6 +334,7 @@ function CreateBorrowRequestDialog({
   const [startAt, setStartAt] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
   const [note, setNote] = useState('');
+  const [allowCross, setAllowCross] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -343,6 +345,7 @@ function CreateBorrowRequestDialog({
     setStartAt('');
     setExpiresAt('');
     setNote('');
+    setAllowCross(false);
     // 我的密钥：user 视角列表被后端强制限定为本人名下；可借用目标先全量拉取，
     // 对话框内按所选密钥的服务商过滤（同服务商防呆）。
     Promise.all([
@@ -365,9 +368,12 @@ function CreateBorrowRequestDialog({
   }, [open]);
 
   const selectedKey = myKeys.find((k) => String(k.id) === targetKeyId);
-  // 只列与所选密钥同服务商的目标（后端也会校验；前端先过滤防呆）
+  // 默认只列与所选密钥同服务商的目标（后端也会校验；前端先过滤防呆）；
+  // 勾选「允许跨服务商」后显示全部（同管理员借调对话框）。
   const visibleTargets = selectedKey
-    ? targets.filter((t) => t.provider?.id === selectedKey.providerId)
+    ? allowCross
+      ? targets
+      : targets.filter((t) => t.provider?.id === selectedKey.providerId)
     : [];
 
   /** 快捷档位基准 = 开始时间与现在中较晚者：开始时间若已过（填写到点击的
@@ -406,6 +412,7 @@ function CreateBorrowRequestDialog({
         ...(startEffective ? { startAt: startEffective } : {}),
         expiresAt: expiresAt + '+08:00',
         ...(note.trim() ? { note: note.trim() } : {}),
+        ...(allowCross ? { allowCrossProvider: true } : {}),
       });
       onCreated();
       onOpenChange(false);
@@ -456,12 +463,38 @@ function CreateBorrowRequestDialog({
               onChange={setSourceKeyId}
               placeholder={selectedKey ? '选择要借用的一对一密钥...' : '请先选择你的密钥'}
               searchPlaceholder="搜索密钥名 / 用户..."
-              emptyText={selectedKey ? '没有同服务商的可借用密钥' : '请先选择你的密钥'}
+              emptyText={selectedKey ? (allowCross ? '没有可借用的一对一密钥' : '没有同服务商的可借用密钥，可勾选下方跨服务商') : '请先选择你的密钥'}
             />
             <p className="text-xs text-muted-foreground">
-              仅列其他用户名下、与你所选密钥同服务商的一对一密钥；借用的是对方密钥当前生效的凭证，
-              申请提交后需等对方登录后台同意
+              {allowCross ? '已列出其他用户名下的全部一对一密钥' : '仅列其他用户名下、与你所选密钥同服务商的一对一密钥'}
+              ；借用的是对方密钥当前生效的凭证，申请提交后需等对方登录后台同意
             </p>
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                id="selfBorrowAllowCross"
+                type="checkbox"
+                checked={allowCross}
+                onChange={(e) => {
+                  setAllowCross(e.target.checked);
+                  // 关闭开关时清掉已选的跨服务商来源，避免提交被后端 400
+                  if (!e.target.checked && sourceKeyId) {
+                    const sel = targets.find((t) => t.id === parseInt(sourceKeyId));
+                    if (sel?.provider?.id !== selectedKey?.providerId) setSourceKeyId('');
+                  }
+                }}
+                className="h-4 w-4 rounded border-input accent-primary"
+              />
+              <Label htmlFor="selfBorrowAllowCross" className="cursor-pointer text-sm font-normal">
+                允许选择不同服务商的密钥
+              </Label>
+            </div>
+            {allowCross && (
+              <p className="text-xs text-amber-700">
+                跨服务商借用仍走原样透传（一对一模式不变）：按你的客户端实际调用方式原样转发，
+                与借来上游的协议不兼容时会被上游拒绝（如 OpenAI 协议请求打到 Anthropic 端点返回 4xx），
+                兼容性需自行确认；如需网关自动协议转换，请与管理员联系
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">

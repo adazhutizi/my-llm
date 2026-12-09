@@ -1,0 +1,1 @@
+ALTER TABLE `borrow_requests` ADD `cross_provider` boolean DEFAULT false NOT NULL COMMENT '申请方是否显式确认跨服务商借用（透传兼容性自担）';
