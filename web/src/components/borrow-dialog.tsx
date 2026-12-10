@@ -48,7 +48,7 @@ const QUICK_DURATIONS: { label: string; ms: number }[] = [
 
 /**
  * 一对一 key 的上游借调编辑器：原上游 key 额度耗尽时临时借用其他上游凭证。
- * 支持从其他一对一密钥借（复制其当前生效凭证快照）或手动指定服务商 + key；
+ * 支持从其他一对一密钥借（复制其原始绑定凭证快照）或手动指定服务商 + key；
  * 开始时间默认立即、可预约未来；到期时间支持快捷档位（从开始时间起算）或
  * 手动填写，可空（不限期，直到手动还原）。已处于借调中时显示状态卡 + 立即还原。
  */
@@ -263,7 +263,7 @@ export function BorrowDialog({ open, onOpenChange, apiKey, onSaved }: BorrowDial
                 emptyText={allowCross ? '没有其他一对一密钥' : '没有同服务商的其他一对一密钥，可勾选下方跨服务商'}
               />
               <p className="text-xs text-muted-foreground">
-                借用该密钥当前生效的上游凭证快照（若其自身也在借调中，借出的是它正在用的凭证）
+                借用该密钥原始绑定的上游凭证快照（不受其自身借调状态影响）
               </p>
               <div className="flex items-center gap-2 pt-1">
                 <input

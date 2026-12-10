@@ -370,25 +370,17 @@ describe('POST /admin/api-keys/:id/borrow - upstream borrow', () => {
     mockedGetSnapshot.mockResolvedValue({
       providerId: null,
       upstreamApiKey: null,
-      borrowedProviderId: null,
-      borrowedUpstreamKey: null,
-      borrowStartedAt: null,
-      borrowExpiresAt: null,
     });
     const res = await request({ sourceKeyId: 9 });
     expect(res.status).toBe(400);
     expect(mockedSetApiKeyBorrow).not.toHaveBeenCalled();
   });
 
-  it('copies the source key ORIGINAL credential when the source is not borrowing', async () => {
+  it('copies the source key ORIGINAL credential (borrow state of the source is never consulted)', async () => {
     mockedGetApiKeyById.mockResolvedValue(dedicatedKey as never);
     mockedGetSnapshot.mockResolvedValue({
       providerId: 2, // 与目标密钥同服务商（跨服务商场景见下方专项用例）
       upstreamApiKey: 'sk-src-original',
-      borrowedProviderId: null,
-      borrowedUpstreamKey: null,
-      borrowStartedAt: null,
-      borrowExpiresAt: null,
     });
 
     const res = await request({ sourceKeyId: 9, note: '  从张三借用  ' });
@@ -405,40 +397,11 @@ describe('POST /admin/api-keys/:id/borrow - upstream borrow', () => {
     });
   });
 
-  it('copies the source key CURRENTLY-EFFECTIVE credential when the source is itself borrowing', async () => {
-    mockedGetApiKeyById.mockResolvedValue(dedicatedKey as never);
-    mockedGetSnapshot.mockResolvedValue({
-      providerId: 2, // 来源原服务商与目标一致
-      upstreamApiKey: 'sk-src-original',
-      borrowedProviderId: 2, // 来源借用中的凭证也同家
-      borrowedUpstreamKey: 'sk-src-borrowed',
-      borrowStartedAt: new Date(Date.now() - 3600_000),
-      borrowExpiresAt: new Date(Date.now() + 3600_000),
-    });
-
-    const res = await request({ sourceKeyId: 9 });
-
-    expect(res.status).toBe(200);
-    expect(mockedSetApiKeyBorrow).toHaveBeenCalledWith(7, {
-      borrowedUpstreamKey: 'sk-src-borrowed',
-      borrowedProviderId: 2,
-      borrowStartAt: null,
-      borrowExpiresAt: null,
-      borrowNote: null,
-      borrowMode: 'passthrough',
-      borrowedFromKeyId: 9,
-    });
-  });
-
   it('rejects a CROSS-provider source without an explicit allowCrossProvider flag', async () => {
     mockedGetApiKeyById.mockResolvedValue(dedicatedKey as never); // 绑 provider 2
     mockedGetSnapshot.mockResolvedValue({
       providerId: 3, // 来源绑的是另一家
       upstreamApiKey: 'sk-src',
-      borrowedProviderId: null,
-      borrowedUpstreamKey: null,
-      borrowStartedAt: null,
-      borrowExpiresAt: null,
     });
 
     const res = await request({ sourceKeyId: 9 });
@@ -456,10 +419,6 @@ describe('POST /admin/api-keys/:id/borrow - upstream borrow', () => {
     mockedGetSnapshot.mockResolvedValue({
       providerId: 3,
       upstreamApiKey: 'sk-src',
-      borrowedProviderId: null,
-      borrowedUpstreamKey: null,
-      borrowStartedAt: null,
-      borrowExpiresAt: null,
     });
 
     const res = await request({ sourceKeyId: 9, allowCrossProvider: true });

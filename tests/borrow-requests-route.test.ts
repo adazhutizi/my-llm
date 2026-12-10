@@ -344,43 +344,35 @@ describe('POST /:id/approve（来源密钥主人同意）', () => {
     expect(res.status).toBe(400);
   });
 
-  it('来源当前生效凭证跨服务商（正借调中）：未确认申请 400，已确认（crossProvider=true）放行', async () => {
+  it('批准时刻原始绑定服务商不一致（换绑所致）：未确认申请 400，已确认（crossProvider=true）放行', async () => {
     keyById({ 101: myKey, 202: theirKey });
     mockedSnapshot.mockResolvedValue({
-      providerId: 5,
+      // 来源原始绑定换到了别家（申请时两把密钥同服务商，此后来源换绑）
+      providerId: 7,
       upstreamApiKey: 'sk-b',
-      // 来源自身借调中：生效凭证是别家（providerId=7）
-      borrowedProviderId: 7,
-      borrowedUpstreamKey: 'sk-other',
-      borrowStartedAt: past,
-      borrowExpiresAt: future,
     });
-    // 申请方未确认跨服务商（申请时两把密钥同服务商，但来源此刻正借别家）
+    // 申请方未确认跨服务商 → 拒
     mockedGetRequest.mockResolvedValueOnce(pendingRequest({ crossProvider: false }));
     const res1 = await approve();
     expect(res1.status).toBe(400);
     expect(mockedSetBorrow).not.toHaveBeenCalled();
-    // 申请方发起时已显式确认跨服务商 → 放行，借出别家生效凭证
+    // 申请方发起时已显式确认跨服务商 → 放行，借出原始绑定凭证
     mockedGetRequest.mockResolvedValueOnce(pendingRequest({ crossProvider: true }));
     const res2 = await approve();
     expect(res2.status).toBe(200);
     expect(mockedSetBorrow).toHaveBeenCalledWith(
       101,
-      expect.objectContaining({ borrowedUpstreamKey: 'sk-other', borrowedProviderId: 7 }),
+      expect.objectContaining({ borrowedUpstreamKey: 'sk-b', borrowedProviderId: 7 }),
     );
   });
 
-  it('同意 → 写入 passthrough 借调（时间窗=申请的，快照=来源当前生效凭证）', async () => {
+  it('同意 → 写入 passthrough 借调（时间窗=申请的，快照=来源原始绑定凭证）', async () => {
     const req = pendingRequest({ startAt: future, note: '借用一小时' });
     mockedGetRequest.mockResolvedValueOnce(req).mockResolvedValueOnce({ ...req, status: 'approved' });
     keyById({ 101: myKey, 202: theirKey });
     mockedSnapshot.mockResolvedValue({
       providerId: 5,
       upstreamApiKey: 'sk-b-original',
-      borrowedProviderId: null,
-      borrowedUpstreamKey: null,
-      borrowStartedAt: null,
-      borrowExpiresAt: null,
     });
     const res = await approve(ownerAuth, { replyNote: ' 同意，省着点用 ' });
     expect(res.status).toBe(200);
@@ -396,36 +388,12 @@ describe('POST /:id/approve（来源密钥主人同意）', () => {
     expect(mockedTransition).toHaveBeenCalledWith(9, 'pending', 'approved', 2, '同意，省着点用');
   });
 
-  it('来源自身借调中 → 借出它正在用的凭证（快照语义）', async () => {
-    mockedGetRequest.mockResolvedValue(pendingRequest());
-    keyById({ 101: myKey, 202: theirKey });
-    mockedSnapshot.mockResolvedValue({
-      providerId: 5,
-      upstreamApiKey: 'sk-b-original',
-      // 来源借调中且同服务商（providerId=5）
-      borrowedProviderId: 5,
-      borrowedUpstreamKey: 'sk-b-borrowing',
-      borrowStartedAt: past,
-      borrowExpiresAt: future,
-    });
-    const res = await approve();
-    expect(res.status).toBe(200);
-    expect(mockedSetBorrow).toHaveBeenCalledWith(
-      101,
-      expect.objectContaining({ borrowedUpstreamKey: 'sk-b-borrowing', borrowedProviderId: 5 }),
-    );
-  });
-
   it('并发竞争（transition 影响 0 行）→ 409', async () => {
     mockedGetRequest.mockResolvedValue(pendingRequest());
     keyById({ 101: myKey, 202: theirKey });
     mockedSnapshot.mockResolvedValue({
       providerId: 5,
       upstreamApiKey: 'sk-b',
-      borrowedProviderId: null,
-      borrowedUpstreamKey: null,
-      borrowStartedAt: null,
-      borrowExpiresAt: null,
     });
     mockedTransition.mockResolvedValue(false);
     const res = await approve();

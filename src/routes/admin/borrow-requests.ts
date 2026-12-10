@@ -14,14 +14,13 @@ import {
   setApiKeyBorrow,
   clearApiKeyBorrow,
 } from '../../db/repositories/api-keys.js';
-import { isBorrowActive } from '../../services/borrow.js';
 
 // ── 用户自助借调申请（2026-12）─────────────────────────────────────────────
 // 密钥登录用户（role='user'）之间自行协商借调，不再依赖管理员配置：
 //   1. 申请者选择自己的一对一密钥（target）与他人的一对一密钥（source）发起
 //      申请，指定期望的借用时间窗与说明；
 //   2. 来源密钥的主人登录后，在 API 密钥页顶部看到申请提示，同意或拒绝；
-//   3. 同意 = 复制 source **当前生效**凭证快照写入 target 的借用字段组
+//   3. 同意 = 复制 source 的**原始绑定**凭证快照写入 target 的借用字段组
 //      （borrow_mode='passthrough'，与管理员借调同一机制：可预约开始、到期
 //      惰性恢复、原凭证永不覆盖）；拒绝/取消只改申请状态。
 //   4. 同意后任一方（借出方收回 / 借入方归还）可经 terminate 提前结束。
@@ -196,7 +195,7 @@ function parseReplyNote(body: Record<string, unknown>): string | null {
 }
 
 // POST /:id/approve - 同意借用（来源密钥主人）
-// 把申请的时间窗与 source 当前生效凭证快照写入 target 的借用字段组。
+// 把申请的时间窗与 source 的原始绑定凭证快照写入 target 的借用字段组。
 adminBorrowRequests.post('/:id/approve', async (c) => {
   const userId = c.get('auth').userId!;
   const id = Number(c.req.param('id'));
@@ -236,34 +235,29 @@ adminBorrowRequests.post('/:id/approve', async (c) => {
     return c.json({ error: '您的密钥已不可用，无法借出' }, 400);
   }
 
-  // 借出 source「当前生效」的凭证快照（来源自身借调中就借它正用的那个）——
-  // 与管理员借调同一语义。快照落在审批时刻，审批后来源换绑不影响进行中的
-  // 借用（换绑即解除也只清来源自己的 borrowed_*，不碰借出方的）。
+  // 借出 source 的**原始绑定**凭证快照（与管理员借调同一语义）：刻意不看
+  // 来源自身的借调状态——来源正借调中时借出的仍是它绑定的原凭证，而不是
+  // 它正用的第三方凭证（第三方主人从未同意借给申请方）。快照落在审批时刻，
+  // 审批后来源换绑不影响进行中的借用。
   const snapshot = await getDedicatedCredentialSnapshot(req.sourceKeyId);
   if (!snapshot) {
     return c.json({ error: '您的密钥已不可用，无法借出' }, 400);
   }
-  const srcBorrowing = isBorrowActive({
-    hasBorrowedKey: !!snapshot.borrowedUpstreamKey,
-    borrowedProviderId: snapshot.borrowedProviderId,
-    borrowStartAt: snapshot.borrowStartedAt,
-    borrowExpiresAt: snapshot.borrowExpiresAt,
-  });
-  const effectiveProviderId = srcBorrowing ? snapshot.borrowedProviderId! : snapshot.providerId!;
-  const effectiveKey = srcBorrowing ? snapshot.borrowedUpstreamKey! : snapshot.upstreamApiKey!;
+  const effectiveProviderId = snapshot.providerId!;
+  const effectiveKey = snapshot.upstreamApiKey!;
   if (!effectiveProviderId || !effectiveKey) {
     return c.json({ error: '您的密钥未配置上游凭证，无法借出' }, 400);
   }
-  // 批准时刻再按「生效凭证」校验同服务商：申请时按绑定服务商校验过，但来源
-  // 此刻可能正处于跨服务商借调中（生效凭证=别家）。申请方发起时已显式确认
-  // 跨服务商（crossProvider=true）的申请放行——透传兼容性由申请方自担（同
-  // 管理员借调的 allowCrossProvider 语义）；未确认的申请仍拒，提示先还原或
-  // 拒绝并让申请方重新发起跨服务商申请。
+  // 批准时刻再按「原始绑定服务商」校验同服务商：申请时按绑定服务商校验过，
+  // 但任一方此后可能换绑了服务商（换绑即解除只清各自 borrowed_*，providerId
+  // 会变）。申请方发起时已显式确认跨服务商（crossProvider=true）的申请放行
+  // ——透传兼容性由申请方自担（同管理员借调的 allowCrossProvider 语义）；
+  // 未确认的申请仍拒，让双方重新协商。
   if (!req.crossProvider && effectiveProviderId !== target.providerId) {
     return c.json(
       {
         error:
-          '您的密钥当前生效的凭证属于另一家服务商，与申请方密钥不匹配，无法透传借用（请先还原自己的借调，或拒绝该申请；对方可重新发起并勾选跨服务商确认）',
+          '两把密钥的服务商已不一致（可能换绑过），无法直接透传借用（请拒绝该申请；对方可重新发起并勾选跨服务商确认）',
       },
       400,
     );

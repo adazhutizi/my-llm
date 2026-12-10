@@ -285,7 +285,7 @@ function SelfBorrowPanelInner() {
                 <p>
                   同意后，{approveTarget?.requester?.username ?? '对方'}的密钥
                   「{approveTarget?.targetKey?.name ?? '—'}」将在借用期内改用你的密钥
-                  「{approveTarget?.sourceKey?.name ?? '—'}」当前生效的上游凭证（原样透传），
+                  「{approveTarget?.sourceKey?.name ?? '—'}」原始绑定的上游凭证（原样透传），
                   到期后自动还原；你的密钥本身不受影响，随时可收回。
                 </p>
                 {approveTarget && <p className="text-xs">{timeWindow(approveTarget)}</p>}
@@ -467,7 +467,7 @@ function CreateBorrowRequestDialog({
             />
             <p className="text-xs text-muted-foreground">
               {allowCross ? '已列出其他用户名下的全部一对一密钥' : '仅列其他用户名下、与你所选密钥同服务商的一对一密钥'}
-              ；借用的是对方密钥当前生效的凭证，申请提交后需等对方登录后台同意
+              ；借用的是对方密钥原始绑定的凭证，申请提交后需等对方登录后台同意
             </p>
             <div className="flex items-center gap-2 pt-1">
               <input

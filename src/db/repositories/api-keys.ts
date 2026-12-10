@@ -410,27 +410,22 @@ export async function clearApiKeyBorrow(id: number) {
 }
 
 /**
- * 取一个 dedicated key 的**当前生效**上游凭证快照（作为借调来源）。
- * 来源自身处于借调中时，借出的是它此刻正在用的凭证——管理员在列表里看到的
- * 来源 key 状态就是它当前生效的凭证。返回 null 表示找不到该 dedicated key。
+ * 取一个 dedicated key 的**原始绑定**上游凭证（作为借调来源）。
+ * 刻意不看来源自身的借调状态（borrowed_*）：一对一密钥绑定的凭证才是它「拥有」
+ * 并可出借的东西。若借「当前生效」凭证，A 借 B、B 又借 A 时后借方会拿回自己的
+ * 凭证（空转），来源借调中时更会把第三方（未经其主人授权）的凭证借出去。
+ * 快照语义仍成立：借调时刻复制值，之后来源换绑/还原不影响进行中的借用。
+ * 返回 null 表示找不到该 dedicated key。
  */
 export async function getDedicatedCredentialSnapshot(id: number): Promise<{
   providerId: number | null;
   upstreamApiKey: string | null;
-  borrowedProviderId: number | null;
-  borrowedUpstreamKey: string | null;
-  borrowStartedAt: Date | null;
-  borrowExpiresAt: Date | null;
 } | null> {
   const db = getDb();
   const [row] = await db
     .select({
       providerId: apiKeys.providerId,
       upstreamApiKey: apiKeys.upstreamApiKeyEnc,
-      borrowedProviderId: apiKeys.borrowedProviderId,
-      borrowedUpstreamKey: apiKeys.borrowedUpstreamKey,
-      borrowStartedAt: apiKeys.borrowStartedAt,
-      borrowExpiresAt: apiKeys.borrowExpiresAt,
     })
     .from(apiKeys)
     .where(and(eq(apiKeys.id, id), eq(apiKeys.mode, 'dedicated')))

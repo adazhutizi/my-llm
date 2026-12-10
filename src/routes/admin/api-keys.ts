@@ -15,7 +15,6 @@ import {
 } from '../../db/repositories/api-keys.js';
 import { createApiKey, generateApiKey } from '../../services/api-key.js';
 import { ModelPolicySchema } from '../../services/model-policy.js';
-import { isBorrowActive } from '../../services/borrow.js';
 import { scopedViewerOwnsKey } from '../../middleware/admin-auth.js';
 import type { AuthContext } from '../../middleware/auth.js';
 
@@ -194,7 +193,7 @@ adminApiKeys.get('/:id/secret', async (c) => {
 // 或管理员随时 DELETE 手动还原。原 upstream_api_key_enc 永不被覆盖。
 
 // POST /admin/api-keys/:id/borrow - 设置/替换借调
-// 两种来源：sourceKeyId（复制另一个一对一 key 当前生效的凭证快照）或
+// 两种来源：sourceKeyId（复制另一个一对一 key 的原始绑定凭证快照）或
 // providerId + upstreamApiKey（手动指定）。expiresAt 可空 = 不限期。
 adminApiKeys.post('/:id/borrow', async (c) => {
   const id = Number(c.req.param('id'));
@@ -237,15 +236,12 @@ adminApiKeys.post('/:id/borrow', async (c) => {
     if (!src) {
       return c.json({ error: '来源密钥不存在，或不是一对一转发密钥' }, 404);
     }
-    // 借出来源「当前生效」的凭证：来源自身借调中就借它正用的那个。
-    const srcBorrowing = isBorrowActive({
-      hasBorrowedKey: !!src.borrowedUpstreamKey,
-      borrowedProviderId: src.borrowedProviderId,
-      borrowStartAt: src.borrowStartedAt,
-      borrowExpiresAt: src.borrowExpiresAt,
-    });
-    effectiveProviderId = srcBorrowing ? src.borrowedProviderId! : src.providerId!;
-    effectiveKey = srcBorrowing ? src.borrowedUpstreamKey! : src.upstreamApiKey!;
+    // 借出来源的**原始绑定**凭证（upstream_api_key_enc + providerId），刻意不看
+    // 来源自身的借调状态：A 借 B、B 又借 A 时各自拿到对方原凭证（干净互换），
+    // 不会借回自己的凭证（空转）；来源正借调中时也不会把第三方（未经其主人
+    // 授权）的凭证转借出去。「借自谁」的展示与实际生效凭证始终一致。
+    effectiveProviderId = src.providerId!;
+    effectiveKey = src.upstreamApiKey!;
     if (!effectiveProviderId || !effectiveKey) {
       return c.json({ error: '来源密钥未配置上游凭证，无法借调' }, 400);
     }

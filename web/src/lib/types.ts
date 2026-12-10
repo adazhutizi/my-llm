@@ -122,9 +122,9 @@ export interface ApiKeyBorrow {
 }
 
 export interface BorrowUpstreamRequest {
-  /** 从另一个一对一 key 借（复制其当前生效凭证快照）。 */
+  /** 从另一个一对一 key 借（复制其原始绑定凭证快照）。 */
   sourceKeyId?: number;
-  /** 来源生效服务商与当前密钥绑定的服务商不同时须显式传 true（默认仅同服务商）。 */
+  /** 来源绑定服务商与当前密钥绑定的服务商不同时须显式传 true（默认仅同服务商）。 */
   allowCrossProvider?: boolean;
   /** 手动指定：providerId 必填；upstreamApiKey 留空则用该服务商的默认密钥。 */
   providerId?: number;
