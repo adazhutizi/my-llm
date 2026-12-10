@@ -7,6 +7,8 @@ import { useAuth, isScopedViewer } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
+import { QuotaProgressBar } from '@/components/quota-indicator';
+import { QuotaConfigDialog } from '@/components/quota-config-dialog';
 import {
   ChartIcon,
   KeyIcon,
@@ -59,6 +61,7 @@ const navItems: {
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [quotaOpen, setQuotaOpen] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
   const { user, isAuthenticated, isLoading, logout } = useAuth();
@@ -178,23 +181,44 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
         <Separator className="bg-gray-800" />
         <div className="p-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <div className="h-8 w-8 rounded-full bg-primary/20 flex items-center justify-center text-primary text-sm font-medium">
-              {user?.username?.charAt(0).toUpperCase() || 'A'}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-gray-200 truncate">{user?.username || 'Admin'}</p>
-              <p className="text-xs text-gray-500">
-                {user?.role === 'user'
-                  ? `用户 · ${user?.identifier ?? ''}`
-                  : user?.role === 'group_admin'
+          {/* 用户信息块。密钥登录（role='user'）：下方展示自己账号的今日配额
+              进度条，整块可点弹出「配额信息」只读对话框（同用户管理页配额
+              对话框；后端 quotas/rate-limits 的 users 类型已收口到仅自己）。 */}
+          {user?.role === 'user' ? (
+            <button
+              type="button"
+              onClick={() => setQuotaOpen(true)}
+              className="w-full space-y-2 rounded-lg px-2 py-2 text-left transition-colors hover:bg-gray-800/60"
+              title="查看账号配额（今日/本月用量与限额）"
+            >
+              <div className="flex items-center gap-2">
+                <div className="h-8 w-8 rounded-full bg-primary/20 flex items-center justify-center text-primary text-sm font-medium">
+                  {user.username?.charAt(0).toUpperCase() || 'A'}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-gray-200 truncate">{user.username || 'Admin'}</p>
+                  <p className="text-xs text-gray-500">用户 · {user.identifier ?? ''}</p>
+                </div>
+              </div>
+              <QuotaProgressBar type="users" id={user.id} />
+            </button>
+          ) : (
+            <div className="flex items-center gap-2">
+              <div className="h-8 w-8 rounded-full bg-primary/20 flex items-center justify-center text-primary text-sm font-medium">
+                {user?.username?.charAt(0).toUpperCase() || 'A'}
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-gray-200 truncate">{user?.username || 'Admin'}</p>
+                <p className="text-xs text-gray-500">
+                  {user?.role === 'group_admin'
                     ? '分组管理员'
                     : user?.role === 'super_admin'
                       ? '超级管理员'
                       : '管理员'}
-              </p>
+                </p>
+              </div>
             </div>
-          </div>
+          )}
           <button
             onClick={handleLogout}
             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-gray-400 hover:bg-gray-800 hover:text-gray-200 transition-colors"
@@ -203,6 +227,16 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             退出登录
           </button>
         </div>
+        {user?.role === 'user' && (
+          <QuotaConfigDialog
+            open={quotaOpen}
+            onOpenChange={setQuotaOpen}
+            type="user"
+            id={user.id}
+            label={`用户 · ${user.identifier ?? ''}`}
+            readOnly
+          />
+        )}
       </aside>
 
       {/* Main content */}

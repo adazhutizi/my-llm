@@ -97,17 +97,18 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
   }
 
   // 受限查看者只读查看范围内目标的配额：api_keys 类型走行级归属校验（查到
-  // target 后 → 404）；users 类型仅分组管理员可用（概览页配额卡片的用户
-  // 数据源，归属=目标用户是辖组成员，见下方收口）；apps 类型属范围外 → 403。
-  // 管理员 token 不受影响。
+  // target 后 → 404）；users 类型对两类查看者开放——user=查自己（侧栏配额
+  // 进度条与「配额信息」只读对话框的数据源，见下方归属收口）、group_admin=
+  // 概览页配额卡片的用户数据源（归属=目标用户是辖组成员）；apps 类型属
+  // 范围外 → 403。管理员 token 不受影响。
   const auth = c.get('auth');
   const quotaViewerAllowed =
     resolved.type === 'api_key' ||
-    (resolved.type === 'user' && auth?.adminRole === 'group_admin');
+    (resolved.type === 'user' && isScopedViewerRole(auth?.adminRole));
   if (isScopedViewerRole(auth?.adminRole) && !quotaViewerAllowed) {
     const hint =
       auth!.adminRole === 'user'
-        ? '密钥登录账户仅可查看自己密钥的配额'
+        ? '密钥登录账户仅可查看自己密钥与账号的配额'
         : '分组管理员仅可查看所辖分组成员密钥与用户的配额';
     return c.json({ error: hint }, 403);
   }
@@ -128,6 +129,12 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
     // 密钥归属：user=自己的 key，group_admin=辖组成员的 key。越权 404
     // （不透露存在性）。
     if (!(await scopedViewerOwnsKey(auth, (target as typeof apiKeys.$inferSelect).userId ?? null))) {
+      return c.json({ error: 'not_found', type: resolved.type, id }, 404);
+    }
+  } else if (auth?.adminRole === 'user') {
+    // users 类型 + user：只能查自己（侧栏今日配额进度条与「配额信息」只读
+    // 对话框的数据源），越权 404（同口径不透露存在性）。
+    if (target.id !== auth!.userId) {
       return c.json({ error: 'not_found', type: resolved.type, id }, 404);
     }
   } else if (isScopedViewerRole(auth?.adminRole)) {

@@ -22,8 +22,9 @@ const VIEWER_ALLOWED: {
   // 编辑/撤销/重新生成/借调等）在中间件层即拒。
   { prefix: '/admin/api-keys', methods: ['GET'] },
   // 配额状态（GET /admin/quotas/:type/:id）：api_keys 类型对两类查看者开放
-  // （行级归属校验）；users 类型仅 group_admin（概览页配额卡片的数据源，
-  // 归属=目标用户是辖组成员，路由内收口）。同前缀的 restore 写端点挂在
+  // （行级归属校验）；users 类型 group_admin=概览页配额卡片的数据源（归属=
+  // 目标用户是辖组成员）、user=查自己（侧栏今日配额进度条与「配额信息」
+  // 只读对话框的数据源），均路由内收口。同前缀的 restore 写端点挂在
   // /admin/:type/:id/restore（不同前缀），天然不在白名单。
   { prefix: '/admin/quotas', methods: ['GET'] },
   // UA 名单与限流配置查询：仅 targetType=api_key + 归属校验（路由内收口）。

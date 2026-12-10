@@ -714,15 +714,30 @@ describe('GET /admin/quotas/:type/:id 密钥登录范围校验', () => {
     return app;
   }
 
-  it('users/apps 类型属他人数据 → 403（仅可查自己密钥的配额）', async () => {
-    const users = await quotasApp({ adminRole: 'user' as const, userId: 1 }).request(
-      '/admin/quotas/users/1',
-    );
-    expect(users.status).toBe(403);
-    const apps = await quotasApp({ adminRole: 'user' as const, userId: 1 }).request(
+  it('apps 类型属范围外数据 → 403（仅可查自己密钥与账号的配额）', async () => {
+    const res = await quotasApp({ adminRole: 'user' as const, userId: 1 }).request(
       '/admin/quotas/apps/1',
     );
-    expect(apps.status).toBe(403);
+    expect(res.status).toBe(403);
+  });
+
+  it('users 类型=自己 → 200（侧栏配额进度条/「配额信息」对话框的数据源）', async () => {
+    const res = await quotasApp({ adminRole: 'user' as const, userId: 1 }).request(
+      '/admin/quotas/users/1',
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { type: string; status: string; usage: unknown };
+    expect(body.type).toBe('user');
+    expect(body.usage).toBeDefined();
+  });
+
+  it('users 类型=别人 → 404（不透露存在性）', async () => {
+    // mock 的 where 不按 id 过滤，改写 users 表行为 id=2 的行模拟「别人」。
+    tableRows.set(usersTable, [{ ...gatewayUser, id: 2 }]);
+    const res = await quotasApp({ adminRole: 'user' as const, userId: 1 }).request(
+      '/admin/quotas/users/2',
+    );
+    expect(res.status).toBe(404);
   });
 
   it('别人的密钥 → 404（不透露存在性）', async () => {
@@ -811,6 +826,26 @@ describe('GET /admin/ua-policies 与 /admin/rate-limits 密钥登录范围校验
     const { data } = (await res.json()) as { data: { rpm: number }[] };
     expect(data).toHaveLength(1);
     expect(data[0].rpm).toBe(60);
+  });
+
+  it('自己的账号限流配置（targetType=user&targetId=自己）→ 200（「配额信息」只读对话框并行请求本端点）', async () => {
+    tableRows.set(rateLimitsTable, [
+      { id: 2, targetType: 'user', targetId: 1, rpm: 120, qps: 20 },
+    ]);
+    const res = await policyApp({ adminRole: 'user' as const, userId: 1 }).request(
+      '/admin/rate-limits?targetType=user&targetId=1',
+    );
+    expect(res.status).toBe(200);
+    const { data } = (await res.json()) as { data: { rpm: number }[] };
+    expect(data).toHaveLength(1);
+    expect(data[0].rpm).toBe(120);
+  });
+
+  it('别人的账号限流配置（targetType=user&targetId=别人）→ 404（不透露存在性）', async () => {
+    const res = await policyApp({ adminRole: 'user' as const, userId: 1 }).request(
+      '/admin/rate-limits?targetType=user&targetId=2',
+    );
+    expect(res.status).toBe(404);
   });
 
   it('管理员 token 无参数全量列表不受限', async () => {

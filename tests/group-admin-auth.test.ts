@@ -28,7 +28,6 @@ import {
   adminUsers as adminUsersTable,
   adminGroupAssignments as assignmentsTable,
   uaPolicies as uaPoliciesTable,
-  rateLimits as rateLimitsTable,
 } from '../src/db/schema.js';
 
 const tableRows = new Map<unknown, Record<string, unknown>[]>();
@@ -796,11 +795,15 @@ describe('GET /admin/quotas/:type/:id 分组管理员范围校验', () => {
     expect(body.error).toContain('分组管理员');
   });
 
-  it('密钥登录 user 的 users 类型 → 403（概览配额只对分组管理员开放）', async () => {
+  it('密钥登录 user 的 users 类型：自己 → 200、别人 → 404（侧栏配额数据源，仅限本人）', async () => {
     const rows = tableRows.get(usersTable) ?? [];
     tableRows.set(usersTable, [rows.find((r) => r.id === 1)!]);
-    const res = await appWith({ adminRole: 'user' as const, userId: 1 }, mountQuotas).request('/admin/quotas/users/1');
-    expect(res.status).toBe(403);
+    const self = await appWith({ adminRole: 'user' as const, userId: 1 }, mountQuotas).request('/admin/quotas/users/1');
+    expect(self.status).toBe(200);
+
+    tableRows.set(usersTable, [rows.find((r) => r.id === 2)!]);
+    const other = await appWith({ adminRole: 'user' as const, userId: 1 }, mountQuotas).request('/admin/quotas/users/2');
+    expect(other.status).toBe(404);
   });
 
   it('users 类型：辖组成员 → 200（概览页配额卡片数据源）', async () => {
