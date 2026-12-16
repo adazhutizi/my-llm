@@ -17,6 +17,13 @@ import {
 } from '@/components/ui/dialog';
 import { InlineCombobox } from '@/components/inline-combobox';
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -47,6 +54,8 @@ export default function ModelsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [filterProvider, setFilterProvider] = useState<string | null>(null);
+  const [filterStatus, setFilterStatus] = useState<'active' | 'disabled' | null>(null);
 
   // Dialog state
   const [showDialog, setShowDialog] = useState(false);
@@ -76,18 +85,29 @@ export default function ModelsPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  // 服务商过滤选项从模型数据派生（而非 providers 列表）：已停用/已删除的
+  // 服务商名下仍有模型行，选项必须覆盖数据里实际出现的值才能筛出来。
+  const providerOptions = useMemo(() => {
+    const names = new Set(models.map((m) => m.provider).filter(Boolean));
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [models]);
+
   // Front-end filter: models are loaded in full (no pagination), so filter the
   // in-memory list directly. Matching is case-insensitive across the visible text fields.
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return models;
-    return models.filter((m) =>
-      m.modelId.toLowerCase().includes(q) ||
-      m.displayName.toLowerCase().includes(q) ||
-      m.realModel.toLowerCase().includes(q) ||
-      m.provider.toLowerCase().includes(q),
-    );
-  }, [models, search]);
+    return models.filter((m) => {
+      if (filterProvider && m.provider !== filterProvider) return false;
+      if (filterStatus && (m.isActive ? 'active' : 'disabled') !== filterStatus) return false;
+      if (!q) return true;
+      return (
+        m.modelId.toLowerCase().includes(q) ||
+        m.displayName.toLowerCase().includes(q) ||
+        m.realModel.toLowerCase().includes(q) ||
+        m.provider.toLowerCase().includes(q)
+      );
+    });
+  }, [models, search, filterProvider, filterStatus]);
 
   function openCreate() {
     setEditing(null);
@@ -205,7 +225,7 @@ export default function ModelsPage() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={(e) => { e.stopPropagation(); router.push(`/reports?model=${encodeURIComponent(m.modelId)}`); }}
+            onClick={(e) => { e.stopPropagation(); router.push(`/reports?model=${encodeURIComponent(m.modelId)}&provider=${encodeURIComponent(m.provider)}`); }}
           >
             <PieChart className="mr-1 h-4 w-4" />
             报表
@@ -213,7 +233,7 @@ export default function ModelsPage() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={(e) => { e.stopPropagation(); router.push(`/logs?model=${encodeURIComponent(m.modelId)}`); }}
+            onClick={(e) => { e.stopPropagation(); router.push(`/logs?model=${encodeURIComponent(m.modelId)}&provider=${encodeURIComponent(m.provider)}`); }}
           >
             <ScrollText className="mr-1 h-4 w-4" />
             日志
@@ -254,14 +274,41 @@ export default function ModelsPage() {
           </div>
         )}
 
-        <div className="relative max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索模型 ID、名称、实际模型或服务商..."
-            className="pl-9"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative max-w-sm flex-1 min-w-[200px]">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索模型 ID、名称、实际模型或服务商..."
+              className="pl-9"
+            />
+          </div>
+          <div className="w-[200px]">
+            <InlineCombobox
+              options={providerOptions.map((name) => ({ value: name, label: name }))}
+              value={filterProvider ?? ''}
+              onChange={(v) => setFilterProvider(v || null)}
+              placeholder="全部服务商"
+              searchPlaceholder="搜索服务商..."
+              emptyText="未找到服务商"
+              allowClear
+              clearLabel="全部服务商"
+            />
+          </div>
+          <Select
+            value={filterStatus ?? 'all'}
+            onValueChange={(v) => setFilterStatus(v === 'all' ? null : v as 'active' | 'disabled')}
+          >
+            <SelectTrigger className="w-[130px]">
+              <SelectValue placeholder="全部状态" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部状态</SelectItem>
+              <SelectItem value="active">启用</SelectItem>
+              <SelectItem value="disabled">禁用</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
 
         <DataTable
