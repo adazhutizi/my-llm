@@ -1,0 +1,1 @@
+CREATE INDEX `idx_request_logs_model` ON `request_logs` (`model`);

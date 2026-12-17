@@ -324,6 +324,10 @@ export const requestLogs = mysqlTable(
   },
   (table) => ({
     createdAtIdx: index('idx_request_logs_created_at').on(table.createdAt),
+    // 模型记录清理（系统设置）：GROUP BY model 的覆盖索引——(model, id) 索引
+    // 扫描代替全表回表聚合；写入侧每行 INSERT 多维护一个窄索引（int 索引，
+    // 写放大可忽略）。见 repositories/model-records.ts 的两步查询。
+    modelIdx: index('idx_request_logs_model').on(table.model),
   }),
 );
 

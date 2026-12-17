@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { getConfig } from '../../config/index.js';
 import { getAllSettings, setSetting, SETTING_KEYS } from '../../db/repositories/settings.js';
+import { listModelRecords, cleanupModelRecords } from '../../db/repositories/model-records.js';
 import { ensureAdminKeyId, DEFAULT_SUMMARY_PROMPT } from '../../services/log-summary.js';
 import { DEFAULT_AGENT_SYSTEM_PROMPT } from '../../agents/analysis-agent.js';
 import { getLogger } from '../../utils/logger.js';
@@ -158,4 +159,52 @@ adminSettings.put('/', async (c) => {
   // rest), in the same shape the page loaded.
   const all = await getAllSettings();
   return c.json({ data: settingsDto(all) });
+});
+
+// ─── 模型记录清理 ─────────────────────────────────────────────────────────────
+//
+// 客户端填错/未登记的模型名会原样落进 request_logs.model 并进日志/报表的模型
+// 过滤器选项，永远清不掉。GET 列出出现过的模型名（含是否已登记 + 体量），
+// POST 按模型名彻底删除三表记录（request_logs / request_details /
+// usage_records）。两端点均不在 VIEWER_ALLOWED 白名单内 —— user/group_admin
+// 被 adminAuthMiddleware 403，仅 admin/super_admin 可用（列表含全量统计）。
+
+// GET /admin/settings/model-records — model names observed in request_logs.
+adminSettings.get('/model-records', async (c) => {
+  const rows = await listModelRecords();
+  return c.json({ data: rows });
+});
+
+// POST /admin/settings/model-records/cleanup — destructively delete every DB
+// row recorded under the given model names. Stats (reports/quota views) shrink
+// accordingly; destructive + audited via pino warn.
+adminSettings.post('/model-records/cleanup', async (c) => {
+  let body: { models?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const raw = body.models;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) {
+    return c.json({ error: 'models 必须为 1~100 个模型名组成的数组' }, 400);
+  }
+  // Trim + dedupe。空白名是合法清理目标（DB 里的空串/纯空格脏数据会进列表
+  // 却显示不出名字），归一为 ''——MySQL PAD SPACE 比较语义下 IN ('') 恰好
+  // 匹配 ''/' '/'  ' 等全部纯空白形态，一次删净。刻意不把空白项过滤掉：
+  // 过滤会让「清理空名称行」的请求变成空数组被拒，这类行就永远删不掉了。
+  const models = [...new Set(raw.map((v) => String(v).trim()))];
+  if (models.some((m) => m.length > 100)) {
+    return c.json({ error: '模型名长度不能超过 100' }, 400);
+  }
+
+  try {
+    const result = await cleanupModelRecords(models);
+    getLogger().warn({ models, ...result }, 'settings: cleaned model records');
+    return c.json({ data: result });
+  } catch (err) {
+    getLogger().error({ err, models }, 'settings: model record cleanup failed');
+    return c.json({ error: '清理失败，请稍后重试' }, 500);
+  }
 });

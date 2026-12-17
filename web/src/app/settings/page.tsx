@@ -9,9 +9,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { InlineCombobox } from '@/components/inline-combobox';
-import { getGlobalRateLimit, updateGlobalRateLimit, getLogRetention, updateLogRetention, getSystemInfo, changePassword, listProviders, getUaPolicy, archiveLogs } from '@/lib/api';
-import { RateLimitConfig, SystemInfo, Provider, UaPolicy, ApiError } from '@/lib/types';
-import { tokensToMillions, millionsToTokens } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
+import { getGlobalRateLimit, updateGlobalRateLimit, getLogRetention, updateLogRetention, getSystemInfo, changePassword, listProviders, getUaPolicy, archiveLogs, listModelRecords, cleanupModelRecords } from '@/lib/api';
+import { RateLimitConfig, SystemInfo, Provider, UaPolicy, ApiError, ModelRecordRow } from '@/lib/types';
+import { tokensToMillions, millionsToTokens, formatDateTime } from '@/lib/utils';
 import { UaPolicyDialog } from '@/components/ua-policy-dialog';
 import {
   AlertDialog,
@@ -23,7 +24,7 @@ import {
   AlertDialogAction,
   AlertDialogCancel,
 } from '@/components/ui/alert-dialog';
-import { Loader2, Check, Save, Info, User, KeyRound, ShieldBan, Archive } from 'lucide-react';
+import { Loader2, Check, Save, Info, User, KeyRound, ShieldBan, Archive, Trash2 } from 'lucide-react';
 
 export default function SettingsPage() {
   const { user } = useAuth();
@@ -43,6 +44,55 @@ export default function SettingsPage() {
   const [archiving, setArchiving] = useState(false);
   const [archiveMsg, setArchiveMsg] = useState<{ text: string; kind: 'success' | 'error' } | null>(null);
   const [includeToday, setIncludeToday] = useState(false);
+
+  // 清理模型记录：request_logs 中出现过的模型名（含客户端填错的未登记
+  // 名称）按模型名删除三表记录（请求日志/请求详情/用量统计）。
+  const [modelRecords, setModelRecords] = useState<ModelRecordRow[] | null>(null);
+  const [modelRecordsLoading, setModelRecordsLoading] = useState(false);
+  const [unregisteredOnly, setUnregisteredOnly] = useState(true);
+  const [modelSearch, setModelSearch] = useState('');
+  const [cleanupTarget, setCleanupTarget] = useState<ModelRecordRow | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+  const [cleanupMsg, setCleanupMsg] = useState<{ text: string; kind: 'success' | 'error' } | null>(null);
+
+  // 过滤条件：未登记开关 + 模型名关键字（大小写不敏感包含匹配）。列表后端
+  // 已按请求数降序，这里 filter 保序、不重排。
+  const modelSearchQuery = modelSearch.trim().toLowerCase();
+  const visibleModelRecords = (modelRecords ?? []).filter(
+    (r) =>
+      (!unregisteredOnly || !r.isRegistered) &&
+      (modelSearchQuery === '' || r.model.toLowerCase().includes(modelSearchQuery)),
+  );
+
+  async function loadModelRecords() {
+    setModelRecordsLoading(true);
+    try {
+      setModelRecords(await listModelRecords());
+    } catch {
+      setModelRecords(null);
+    } finally {
+      setModelRecordsLoading(false);
+    }
+  }
+
+  async function handleCleanupModel() {
+    if (!cleanupTarget) return;
+    setCleaning(true);
+    try {
+      const res = await cleanupModelRecords([cleanupTarget.model]);
+      setCleanupMsg({
+        text: `已清理 ${cleanupTarget.model}：请求日志 ${res.requestLogs} 条、请求详情 ${res.requestDetails} 条、用量统计 ${res.usageRecords} 行`,
+        kind: 'success',
+      });
+      setCleanupTarget(null);
+      await loadModelRecords();
+    } catch (e) {
+      setCleanupMsg({ text: `清理失败：${(e as ApiError).message}`, kind: 'error' });
+      setCleanupTarget(null);
+    } finally {
+      setCleaning(false);
+    }
+  }
 
   const handleArchive = async () => {
     setArchiving(true);
@@ -138,6 +188,8 @@ export default function SettingsPage() {
     listProviders().then(setProviders).catch(() => {});
 
     getUaPolicy('global').then(setUaPolicy).catch(() => {});
+
+    void loadModelRecords();
 
     getSystemInfo().then((info) => {
       setSystemInfo(info);
@@ -488,6 +540,110 @@ export default function SettingsPage() {
 
         <Card>
           <CardHeader>
+            <CardTitle>清理模型记录</CardTitle>
+            <CardDescription>
+              请求日志中出现过的全部模型名（含客户端填错、未登记的名称，它们会一直出现在日志/报表的模型过滤器里）。清理将按模型名永久删除其请求日志、请求详情与用量统计，删除后过滤器与报表中不再出现，统计口径相应减少。已登记模型的记录同样可清理（用于下线模型的历史清理）。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex items-center gap-2">
+              <Input
+                type="search"
+                placeholder="搜索模型名…"
+                value={modelSearch}
+                onChange={(e) => setModelSearch(e.target.value)}
+                className="flex-1"
+              />
+              <Button variant="outline" size="sm" onClick={() => void loadModelRecords()} disabled={modelRecordsLoading}>
+                {modelRecordsLoading && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                刷新
+              </Button>
+            </div>
+            <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={unregisteredOnly}
+                onChange={(e) => setUnregisteredOnly(e.target.checked)}
+                className="h-4 w-4 rounded border-input accent-primary"
+              />
+              <span>仅显示未登记模型</span>
+            </label>
+
+            {modelRecordsLoading ? (
+              <p className="text-sm text-muted-foreground py-4 text-center">加载中…</p>
+            ) : modelRecords == null ? (
+              <p className="text-sm text-muted-foreground py-4 text-center">模型记录不可用，请点击「刷新」重试。</p>
+            ) : visibleModelRecords.length === 0 ? (
+              <p className="text-sm text-muted-foreground py-4 text-center">
+                {modelSearchQuery !== ''
+                  ? '没有匹配的模型记录。'
+                  : unregisteredOnly
+                    ? '没有未登记的模型记录。'
+                    : '暂无模型记录。'}
+              </p>
+            ) : (
+              <div className="rounded-md border max-h-80 overflow-y-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b bg-muted/50 text-left text-xs text-muted-foreground">
+                      <th className="px-3 py-2 font-medium">模型名</th>
+                      <th className="px-3 py-2 font-medium text-right">请求数</th>
+                      <th className="px-3 py-2 font-medium text-right">Token</th>
+                      <th className="px-3 py-2 font-medium">最后出现</th>
+                      <th className="px-3 py-2 w-16" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleModelRecords
+                      .map((r) => (
+                        <tr key={r.model} className="border-b last:border-0 align-middle">
+                          <td className="px-3 py-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className={`text-xs break-all ${r.model.trim() === '' ? 'italic text-muted-foreground' : 'font-mono'}`}>
+                                {displayModelName(r.model)}
+                              </span>
+                              {r.isRegistered ? (
+                                <Badge variant="secondary" className="shrink-0">已登记</Badge>
+                              ) : (
+                                <Badge variant="destructive" className="shrink-0">未登记</Badge>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">{r.requestCount}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">{formatTokens(r.totalTokens)}</td>
+                          <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
+                            {formatDateTime(r.lastSeenAt)}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="text-destructive hover:text-destructive"
+                              onClick={() => setCleanupTarget(r)}
+                              disabled={cleaning}
+                            >
+                              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                              清理
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {cleanupMsg && (
+              <p className={`text-sm ${cleanupMsg.kind === 'success' ? 'text-green-600' : 'text-red-600'}`}>
+                {cleanupMsg.text}
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">操作不可撤销，执行前会弹出确认。删除用量统计后，报表与配额展示的 Token 会相应减少。</p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
             <CardTitle>日志分析</CardTitle>
             <CardDescription>
               配置用于「AI 小结」的大模型（建议 1M 窗口小模型，如 Gemini 2.5 Flash / qwen-long / GLM-4-Long）。需先在「服务商」页配置对应上游。
@@ -735,6 +891,40 @@ export default function SettingsPage() {
         </Card>
       </div>
 
+      {/* 清理模型记录确认对话框（「清理模型记录」卡片触发） */}
+      <AlertDialog open={cleanupTarget != null} onOpenChange={(open) => !cleaning && !open && setCleanupTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>清理模型记录？</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                <p>
+                  将永久删除模型 <code className="font-mono text-xs bg-muted px-1 py-0.5 rounded">{cleanupTarget ? displayModelName(cleanupTarget.model) : ''}</code>{' '}
+                  的全部记录：{cleanupTarget?.requestCount} 条请求日志、对应的请求详情与用量统计。
+                </p>
+                <p>
+                  删除后，日志与报表的模型过滤器中将不再出现该模型，报表/配额展示的 Token
+                  统计相应减少。已登记的虚拟模型本身不受影响，仅删除历史记录。此操作不可撤销。
+                </p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={cleaning}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                void handleCleanupModel();
+              }}
+              disabled={cleaning}
+            >
+              {cleaning && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              确认清理
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* 归并确认对话框（「日志归并」卡片触发，Radix Portal 渲染在 body） */}
       <AlertDialog open={confirmOpen} onOpenChange={(open) => !archiving && setConfirmOpen(open)}>
         <AlertDialogContent>
@@ -776,4 +966,21 @@ export default function SettingsPage() {
       </AlertDialog>
     </AppLayout>
   );
+}
+
+// 空白模型名（DB 里 model 为空串/纯空格的脏数据）在表格里显示不出内容，
+// 统一给一个可见占位，让管理员知道这行清的是什么。
+function displayModelName(model: string): string {
+  return model.trim() === '' ? '（空名称）' : model;
+}
+
+// Token 总量展示（与总览/报表页同款：按百万缩写，<0.01M 显示 '<0.01M'）。
+function formatTokens(n: number): string {
+  const m = n / 1_000_000;
+  if (m >= 100) return `${m.toFixed(0)}M`;
+  if (m >= 10) return `${m.toFixed(1)}M`;
+  if (m >= 1) return `${m.toFixed(2)}M`;
+  if (m >= 0.01) return `${m.toFixed(2)}M`;
+  if (n > 0) return '<0.01M';
+  return '0';
 }

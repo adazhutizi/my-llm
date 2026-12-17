@@ -440,6 +440,29 @@ export interface LogRetentionConfig {
   analysisAgentReasoningEnabled: boolean;
 }
 
+// ── 模型记录清理（系统设置） ──────────────────────────────────────────────
+// request_logs.model 原样存客户端 body.model，填错/未登记的模型名会进日志与
+// 报表的模型过滤器选项。清理 = 按模型名删除三表记录（request_logs /
+// request_details / usage_records），统计口径相应减少。
+
+/** One model name observed in request_logs (the filter-dropdown vocabulary). */
+export interface ModelRecordRow {
+  model: string;
+  requestCount: number;
+  totalTokens: number;
+  /** UTC ISO string of the most recent request under this model name. */
+  lastSeenAt: string | null;
+  /** Whether the name matches a registered virtual_models.model_id row. */
+  isRegistered: boolean;
+}
+
+/** Row counts deleted by a model-records cleanup, per table. */
+export interface ModelCleanupResult {
+  requestLogs: number;
+  requestDetails: number;
+  usageRecords: number;
+}
+
 // ── 智能分析 Agent (chat) ─────────────────────────────────────────────────
 // The /analysis page streams an agent run over SSE. Each assistant turn may
 // fire several tool calls (cards) before producing its markdown answer.

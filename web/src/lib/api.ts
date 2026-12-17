@@ -39,6 +39,8 @@ import type {
   ReportStatusItem,
   ReportFilterParams,
   ReportGranularity,
+  ModelRecordRow,
+  ModelCleanupResult,
 } from './types';
 import { beijingTodayStart } from './utils';
 
@@ -734,6 +736,30 @@ export function updateLogRetention(data: Partial<LogRetentionConfig>): Promise<L
   return fetchUnwrap<LogRetentionConfig>('/settings', {
     method: 'PUT',
     body: JSON.stringify(data),
+  });
+}
+
+/**
+ * List model names observed in request_logs (the filter-dropdown vocabulary)
+ * with request/token aggregates and a registered (virtual_models) flag — the
+ * "清理模型记录" card's data source. Unregistered names are typo'd client
+ * model ids that pollute the log/report model filters.
+ * Backend: GET /admin/settings/model-records → { data: ModelRecordRow[] }
+ */
+export function listModelRecords(): Promise<ModelRecordRow[]> {
+  return fetchUnwrap<ModelRecordRow[]>('/settings/model-records');
+}
+
+/**
+ * Permanently delete every DB row recorded under the given model names:
+ * request_logs + their request_details + usage_records (stats shrink
+ * accordingly). Destructive — the UI must confirm before calling.
+ * Backend: POST /admin/settings/model-records/cleanup with { models: string[] }
+ */
+export function cleanupModelRecords(models: string[]): Promise<ModelCleanupResult> {
+  return fetchUnwrap<ModelCleanupResult>('/settings/model-records/cleanup', {
+    method: 'POST',
+    body: JSON.stringify({ models }),
   });
 }
 
