@@ -69,7 +69,7 @@ export function captureRawRequestHeaders(c: Context): Record<string, string> {
 
 export async function persistRequestLog(
   c: Context,
-  usage: UsageData,
+  usage: UsageData | undefined,
   requestBody: unknown,
   startTime: number,
   isStream: boolean,
@@ -198,8 +198,18 @@ export async function requestLogMiddleware(c: Context, next: Next) {
     const usage = c.get('usage') as UsageData | undefined;
 
     // Skip requests that didn't reach an LLM handler (no usage set):
-    // GET /models, 404s, validation errors, etc.
-    //
+    // 404s, validation errors, etc. — EXCEPT GET /openai/v1/models, which is
+    // a pure local listing (the handler never sets usage) yet still belongs in
+    // the request log: when an external client "can't pull the model list",
+    // these rows are the only way to see the request reached the gateway and
+    // what it returned. usage stays undefined on this path — token/model/
+    // provider columns fall back to null, and usageTrackMiddleware remains a
+    // no-op without usage (log-only, no billing, no quota enforcement).
+    // Dedicated keys never reach here (dedicatedProxy transparently forwards
+    // them upstream first), so the exemption only covers non-dedicated keys.
+    const isModelsListing =
+      c.req.method === 'GET' && c.req.path === '/openai/v1/models';
+
     // This single check ALSO covers streaming requests. Every stream handler
     // (chat-completions / responses / messages / the dedicated-proxy SSE
     // branch) deliberately leaves usage UNSET when streamSSE/stream resolves —
@@ -217,7 +227,7 @@ export async function requestLogMiddleware(c: Context, next: Next) {
     // THIS middleware to persist the log — a requestBody.stream check would
     // skip it and silently drop the row (the "dedicated + Responses API 429
     // not logged" regression).
-    if (!usage) return;
+    if (!usage && !isModelsListing) return;
 
     // Capture response body & headers for non-streaming requests
     let responseBody: unknown = null;

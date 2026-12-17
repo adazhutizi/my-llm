@@ -104,3 +104,44 @@ describe('requestLogMiddleware - dedicated stream:true + non-SSE response', () =
     expect(mockDb.insert).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('requestLogMiddleware - GET /openai/v1/models listing exemption', () => {
+  function makeModelsApp(authCtx: AuthContext) {
+    const app = new Hono();
+    app.use('*', (c, next) => {
+      c.set('auth', authCtx);
+      c.set('requestId', 'req-models-1');
+      return next();
+    });
+    app.use('*', requestLogMiddleware);
+    app.get('/openai/v1/models', (c) =>
+      c.json({ object: 'list', data: [{ id: 'qwen-flash' }] }),
+    );
+    return app;
+  }
+
+  it('logs the local models listing even though the handler sets no usage', async () => {
+    const app = makeModelsApp(auth);
+    await app.request('/openai/v1/models', { method: 'GET' });
+
+    // requestLogs + requestDetails ⇒ 2 inserts despite usage being unset.
+    expect(mockDb.insert).toHaveBeenCalledTimes(2);
+
+    // usage === undefined ⇒ model/provider/token columns persist as null.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const results = mockDb.insert.mock.results as any;
+    const summaryValues = results[0].value.values.mock.calls[0][0];
+    expect(summaryValues.model).toBeNull();
+    expect(summaryValues.provider).toBeNull();
+    expect(summaryValues.promptTokens).toBeNull();
+    expect(summaryValues.statusCode).toBe(200);
+  });
+
+  it('still skips GET on other paths with no usage (404s stay unlogged)', async () => {
+    // makeApp only registers POST /test — a GET there is a Hono 404 that still
+    // passes through the middleware chain: the exemption must not widen.
+    const app = makeApp(auth, undefined);
+    await app.request('/test', { method: 'GET' });
+    expect(mockDb.insert).not.toHaveBeenCalled();
+  });
+});
