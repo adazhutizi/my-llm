@@ -615,7 +615,32 @@ docker build --provenance=false -t swr.cn-south-1.myhuaweicloud.com/anjoyfood/my
 docker push swr.cn-south-1.myhuaweicloud.com/anjoyfood/my-llm
 ```
 
-## 技术栈
+### 临时连生产环境调试
+
+需要用生产数据排查问题时，基于通用模板生成 `.env.prod` 填入真实凭证（**该文件已被 `.gitignore` 忽略，绝不入库**）：
+
+```bash
+cp .env.example .env.prod    # Windows: copy .env.example .env.prod
+# 编辑 .env.prod：填入生产的 MySQL / Redis / JWT 配置；
+# PORT 建议改 3010（避开本地 dev 的 3000），NODE_ENV 保持 development
+```
+
+临时调用：
+
+```bash
+# 只查数据（推荐）：跑一次性脚本，不起服务
+node --env-file=.env.prod --import tsx scripts/<你的脚本>.ts
+
+# 起一个连生产的本地网关实例
+tsx --env-file=.env.prod src/index.ts
+```
+
+注意：
+
+- 起完整服务会执行数据库迁移（幂等）并启动日志归档调度（与生产共用 Redis 锁，互斥不重复）；仅查数据建议用一次性脚本。
+- 本地实例与生产共享同一 Redis（`REDIS_KEY_PREFIX` 与生产一致），调试期间的请求会真实计入生产配额与日志。
+- `NODE_ENV` 保持 `development`（本地日志走 pino-pretty，不触发生产行为）。
+- 用完即删 `.env.prod`；凭证若已外泄，先去生产侧轮换。
 
 - **后端**：Hono + Drizzle ORM + MySQL + Pino
 - **前端**：Next.js 16 + React 19 + shadcn/ui + Tailwind CSS + Recharts + Mermaid
