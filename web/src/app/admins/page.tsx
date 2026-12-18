@@ -144,11 +144,11 @@ export default function AdminsPage() {
     }
   }
 
-  // 保存分组分配（全量替换语义；至少一个分组——清空请改用「降为管理员」）。
+  // 保存分组分配（全量替换语义；至少一个分组——清空请改用「升为管理员」）。
   async function handleSaveGroups() {
     if (!groupTarget) return;
     if (groupEditIds.length === 0) {
-      alert('分组管理员必须分配至少一个用户分组；如需移除分组管理员身份，请使用「降为管理员」');
+      alert('分组管理员必须分配至少一个用户分组；如需移除分组管理员身份，请使用「升为管理员」');
       return;
     }
     setSavingGroups(true);
@@ -177,8 +177,9 @@ export default function AdminsPage() {
 
   async function handleToggleRole() {
     if (!roleTarget) return;
-    // 超管↔管理员互切；分组管理员只能「降为管理员」（后端顺带清空分组分配；
-    // 反向「升为分组管理员」需在创建时指定分组，或由超管另行处理）。
+    // 超管↔管理员互切；分组管理员 → 管理员是**升级**（权限扩大：从辖组只读变
+    // 全量读写），后端顺带清空分组分配（该分配仅对 group_admin 角色有意义）；
+    // 反向「管理员 → 分组管理员」需在创建时指定分组，或由超管另行处理。
     const newRole = roleTarget.role === 'admin' ? 'super_admin' : 'admin';
     setBusyId(roleTarget.id);
     try {
@@ -326,7 +327,7 @@ export default function AdminsPage() {
               onClick={(e) => { e.stopPropagation(); setRoleTarget(a); }}
             >
               <UserCog className="mr-1 h-4 w-4" />
-              {a.role === 'admin' ? '升为超管' : '降为管理员'}
+              {a.role === 'super_admin' ? '降为管理员' : a.role === 'group_admin' ? '升为管理员' : '升为超管'}
             </Button>
             <Button
               variant="ghost"
@@ -498,11 +499,21 @@ export default function AdminsPage() {
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {roleTarget?.role === 'admin' ? '升为超级管理员' : '降为普通管理员'}
+                {roleTarget?.role === 'admin'
+                  ? '升为超级管理员'
+                  : roleTarget?.role === 'group_admin'
+                    ? '升为管理员'
+                    : '降为普通管理员'}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                确定要将 &quot;{roleTarget?.username}&quot; {roleTarget?.role === 'admin' ? '升为超级管理员' : '降为普通管理员'}吗？
-                {roleTarget?.role === 'group_admin' ? '降级后将同时清空其辖管分组分配。' : ''}
+                确定要将 &quot;{roleTarget?.username}&quot;{' '}
+                {roleTarget?.role === 'admin'
+                  ? '升为超级管理员'
+                  : roleTarget?.role === 'group_admin'
+                    ? '升为管理员（获得全部管理权限）'
+                    : '降为普通管理员'}
+                吗？
+                {roleTarget?.role === 'group_admin' ? '升级后将同时清空其辖管分组分配（分组分配仅对分组管理员角色有意义）。' : ''}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -533,7 +544,7 @@ export default function AdminsPage() {
                   emptyText="未找到分组"
                 />
                 <p className="text-xs text-muted-foreground">
-                  至少保留一个分组；如需彻底移除分组管理员身份，请改用「降为管理员」。
+                  至少保留一个分组；如需彻底移除分组管理员身份，请改用「升为管理员」。
                 </p>
               </div>
               <DialogFooter>
