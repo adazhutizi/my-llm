@@ -34,7 +34,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { listApiKeys, createApiKey, updateApiKey, revokeApiKey, regenerateApiKey, deleteApiKey, restoreTarget, revealApiKey, listUsers, listApps, listProviders } from '@/lib/api';
 import type { ApiKey, CreateApiKeyResponse, UpdateApiKeyRequest, User, App, Provider } from '@/lib/types';
-import { Loader2, Copy, Check, Settings2, Eye, EyeOff, ScrollText, PieChart, Search, Pencil, Boxes, ShieldBan, ArrowLeftRight, RefreshCw } from 'lucide-react';
+import { Loader2, Copy, Check, Settings2, Eye, EyeOff, ScrollText, PieChart, Search, Pencil, Boxes, ShieldBan, ArrowLeftRight, RefreshCw, KeyRound } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { InlineCombobox } from '@/components/inline-combobox';
 import { QuotaConfigDialog } from '@/components/quota-config-dialog';
@@ -42,6 +42,7 @@ import { QuotaIndicator } from '@/components/quota-indicator';
 import { ModelPolicyDialog } from '@/components/model-policy-dialog';
 import { UaPolicyDialog } from '@/components/ua-policy-dialog';
 import { BorrowDialog } from '@/components/borrow-dialog';
+import { UpstreamKeyDialog } from '@/components/upstream-key-dialog';
 import { SelfBorrowPanel } from '@/components/self-borrow-panel';
 import { formatDate, formatDateTime, toBeijingDateTimeLocal } from '@/lib/utils';
 import { useAuth, isScopedViewer } from '@/lib/auth';
@@ -105,6 +106,8 @@ export default function ApiKeysPage() {
 
   // Upstream borrow (dedicated only): temporarily route via another upstream key
   const [borrowTarget, setBorrowTarget] = useState<ApiKey | null>(null);
+  // 密钥登录用户自助轮换自己一对一密钥的上游凭证（仅 user viewer 显示入口）
+  const [rotateTarget, setRotateTarget] = useState<ApiKey | null>(null);
 
   // Edit dialog
   const [editTarget, setEditTarget] = useState<ApiKey | null>(null);
@@ -525,6 +528,18 @@ export default function ApiKeysPage() {
             <ShieldBan className="mr-1 h-4 w-4" />
             UA 名单
           </Button>
+          {/* 密钥登录专属：自助轮换自己一对一密钥的上游凭证（管理员走编辑
+              对话框换绑；仅活密钥显示，死密钥换了也用不上）。 */}
+          {isUserViewer && key.mode === 'dedicated' && (key.status === 'active' || key.status === 'quota_exceeded') && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={(e) => { e.stopPropagation(); setRotateTarget(key); }}
+            >
+              <KeyRound className="mr-1 h-4 w-4" />
+              换上游密钥
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="sm"
@@ -893,6 +908,16 @@ export default function ApiKeysPage() {
             onOpenChange={(open) => { if (!open) setBorrowTarget(null); }}
             apiKey={borrowTarget}
             onSaved={load}
+          />
+        )}
+
+        {/* 密钥登录：自助轮换上游凭证（user viewer 专属入口） */}
+        {rotateTarget && (
+          <UpstreamKeyDialog
+            open={!!rotateTarget}
+            onOpenChange={(open) => { if (!open) setRotateTarget(null); }}
+            target={rotateTarget}
+            onDone={load}
           />
         )}
 

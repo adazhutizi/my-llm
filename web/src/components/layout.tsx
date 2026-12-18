@@ -56,9 +56,10 @@ const navItems: {
   { href: '/logs', label: '请求日志', icon: LogIcon, userVisible: true },
   { href: '/analysis', label: '智能分析', icon: AnalysisIcon },
   { href: '/settings', label: '系统设置', icon: SettingsIcon },
-  // 对接密钥（sys_sk_ 静态令牌管理）：仅管理员可见——不标 userVisible/
-  // groupAdminVisible，与后端（api-tokens 不在 VIEWER_ALLOWED）同口径。
-  { href: '/api-tokens', label: '对接密钥', icon: Plug },
+  // 对接密钥（sys_sk_ 静态令牌管理）：仅超级管理员可见——后端挂
+  // superAdminGuard（普通 admin 403），且不在 VIEWER_ALLOWED（viewer 403）、
+  // 不在 scope 清单（sys_sk_ 自身 403）。
+  { href: '/api-tokens', label: '对接密钥', icon: Plug, superAdminOnly: true },
   { href: '/admins', label: '管理账户', icon: AdminIcon, superAdminOnly: true },
 ];
 

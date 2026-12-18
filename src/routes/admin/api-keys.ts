@@ -17,6 +17,7 @@ import { createApiKey, generateApiKey } from '../../services/api-key.js';
 import { ModelPolicySchema } from '../../services/model-policy.js';
 import { scopedViewerOwnsKey } from '../../middleware/admin-auth.js';
 import type { AuthContext } from '../../middleware/auth.js';
+import { getLogger } from '../../utils/logger.js';
 
 export const adminApiKeys = new Hono();
 
@@ -344,6 +345,56 @@ adminApiKeys.delete('/:id/borrow', async (c) => {
   await clearApiKeyBorrow(id);
   const updated = await getApiKeyById(id);
   return c.json({ data: updated });
+});
+
+// POST /admin/api-keys/:id/upstream-key — 密钥登录用户自助轮换自己一对一
+// 密钥的上游凭证（2026-12）。与管理员 PATCH 的换绑分支同口径：
+// - 归属校验 scopedViewerOwnsKey（user=key.userId 必须是自己，越权 404 不
+//   透露存在性；admin token 恒过——管理员走此端点等价于轻量换绑，无副作用）
+// - 仅 mode='dedicated'（一对一密钥才有「自己的上游凭证」；user/app/admin
+//   模式的上游凭证在 providers 表，不在此端点范围）
+// - 凭证 trim（2026-11 坑：不可见首尾空白会让上游拒鉴权），纯空白 400
+// - **换绑即解除借调**（clearApiKeyBorrow）：生效中/已预约的借调快照指向旧
+//   凭证，不清会让新凭证静默不生效（与管理员 PATCH/regenerate 同根因）
+// - 不允许换 providerId（换服务商涉及协议兼容与借调归属判定，找管理员）
+// - 新凭证明文不回显；pino warn 审计（自助敏感操作）
+adminApiKeys.post('/:id/upstream-key', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'Invalid key ID' }, 400);
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const upstreamApiKey = String(body.upstreamApiKey ?? '').trim();
+  if (upstreamApiKey === '') {
+    return c.json({ error: '上游 API 密钥不能为空或纯空白字符' }, 400);
+  }
+
+  const existing = await getApiKeyById(id);
+  if (!existing) {
+    return c.json({ error: 'API key not found' }, 404);
+  }
+  if (!(await scopedViewerOwnsKey(c.get('auth'), existing.userId))) {
+    return c.json({ error: 'API key not found' }, 404);
+  }
+  if (existing.mode !== 'dedicated') {
+    return c.json({ error: '只有一对一转发密钥可以配置上游密钥' }, 400);
+  }
+
+  // 换绑即解除借调（WHERE 带 IS NOT NULL：无借用行是 no-op，幂等）
+  await clearApiKeyBorrow(id);
+  await updateApiKey(id, { upstreamApiKey });
+  getLogger().warn(
+    { id, keyPrefix: existing.keyPrefix, keyName: existing.name },
+    'api-keys: user rotated own upstream key',
+  );
+  return c.json({ data: { success: true, id } });
 });
 
 // PATCH /admin/api-keys/:id - update key

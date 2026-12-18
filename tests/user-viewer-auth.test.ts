@@ -410,6 +410,43 @@ describe('adminAuthMiddleware 密钥登录白名单', () => {
     expect(res.status).toBe(403);
   });
 
+  // ── 自助轮换自己一对一密钥的上游凭证（pattern 精确端点，roles 限定 user）──
+  it.each([
+    ['/admin/api-keys/11/upstream-key'],
+    ['/admin/api-keys/999/upstream-key'], // id 段任意（归属校验在路由内）
+  ])('user token 放行 POST %s（自助轮换上游凭证）', async (path) => {
+    const res = await gateApp(userAuth).request(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it.each([
+    ['POST', '/admin/api-keys/11/upstream-key/extra'], // 多一段：pattern 段数不匹配
+    ['POST', '/admin/api-keys/11/upstream-keyfoo'], // 末段串路由：精确匹配防误放
+    ['POST', '/admin/api-keys/11/borrow'], // 同前缀其余 POST（借调）仍拒
+    ['POST', '/admin/api-keys/11/regenerate'], // 重新生成仍拒
+    ['PATCH', '/admin/api-keys/11/upstream-key'], // 方法不在白名单（仅 POST）
+  ])('user token 拒绝 %s %s（pattern 精确匹配不放行邻近路径）', async (method, path) => {
+    const res = await gateApp(userAuth).request(path, {
+      method,
+      ...(method !== 'GET' ? { headers: { 'Content-Type': 'application/json' }, body: '{}' } : {}),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it('group_admin token 拒绝自助轮换（POST /admin/api-keys/11/upstream-key）——roles 限定 user', async () => {
+    const groupAuth = { adminRole: 'group_admin' as const, adminGroupIds: [1], adminUsername: '组管' };
+    const res = await gateApp(groupAuth).request('/admin/api-keys/11/upstream-key', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect(res.status).toBe(403);
+  });
+
   // ── 自助借调申请（roles 限定 user，GET+POST 都放行）──
   it.each([
     ['GET', '/admin/borrow-requests'],

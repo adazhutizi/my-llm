@@ -8,10 +8,12 @@ import { users } from '../db/schema.js';
 // 功能一律不可用；差别仅在数据范围（user=钉在自己身上，group_admin=钉在所辖
 // 分组成员身上），由各路由收口，这里只管「哪些端点可达」。prefix 精确匹配
 // （'/admin/logs' 或 '/admin/logs/...'），避免 '/admin/logs-foo' 这类前缀串
-// 路由被误放行；methods 限定该前缀下允许的 HTTP 方法（缺省 = 全方法）；
-// roles 限定该规则只对哪些受限角色生效（缺省 = 两角色共用）。
+// 路由被误放行；pattern 走 pathMatches（段数精确 + `*`=任意单段）用于带参数
+// 段的精确端点；methods 限定允许的 HTTP 方法（缺省 = 全方法）；roles 限定该
+// 规则只对哪些受限角色生效（缺省 = 两角色共用）。
 const VIEWER_ALLOWED: {
-  prefix: string;
+  prefix?: string;
+  pattern?: string;
   methods?: string[];
   roles?: ('user' | 'group_admin')[];
 }[] = [
@@ -21,6 +23,12 @@ const VIEWER_ALLOWED: {
   // 校验，见 routes/admin/api-keys.ts）。GET-only —— 一切写操作（创建/
   // 编辑/撤销/重新生成/借调等）在中间件层即拒。
   { prefix: '/admin/api-keys', methods: ['GET'] },
+  // ── 密钥登录 user 专属：自助轮换自己一对一密钥的上游凭证（2026-12）──
+  // pattern 精确匹配 POST /admin/api-keys/:id/upstream-key 这一种形态：
+  // 同前缀其余 POST（创建/借调/regenerate/restore）不在段数/末段匹配内，
+  // 仍然被拒；归属校验（key.userId=自己）+ mode=dedicated 在路由内收口。
+  // group_admin 不放行（名下无自己的密钥，辖内成员凭证轮换须管理员）。
+  { pattern: '/admin/api-keys/*/upstream-key', methods: ['POST'], roles: ['user'] },
   // 配额状态（GET /admin/quotas/:type/:id）：api_keys 类型对两类查看者开放
   // （行级归属校验）；users 类型 group_admin=概览页配额卡片的数据源（归属=
   // 目标用户是辖组成员）、user=查自己（侧栏今日配额进度条与「配额信息」
@@ -106,14 +114,16 @@ export async function adminAuthMiddleware(c: Context, next: Next) {
       !VIEWER_DENIED.some((p) => pathMatches(p, path)) &&
       VIEWER_ALLOWED.some(
         (rule) =>
-          (path === rule.prefix || path.startsWith(`${rule.prefix}/`)) &&
+          (rule.pattern !== undefined
+            ? pathMatches(rule.pattern, path)
+            : path === rule.prefix || path.startsWith(`${rule.prefix}/`)) &&
           (rule.methods === undefined || rule.methods.includes(c.req.method)) &&
           (rule.roles === undefined || rule.roles.includes(auth.adminRole as 'user' | 'group_admin')),
       );
     if (!allowed) {
       const hint =
         auth.adminRole === 'user'
-          ? '密钥登录账户仅可查看自己的报表、日志、密钥配置，以及使用自助借调'
+          ? '密钥登录账户仅可查看自己的报表、日志、密钥配置，以及使用自助借调与轮换自己密钥的上游凭证'
           : '分组管理员仅可查看概览与所辖分组成员的报表、日志与密钥配置';
       return c.json({ error: hint }, 403);
     }
@@ -189,7 +199,7 @@ export async function scopedViewerOwnsKey(
  *  JWT payload. */
 export async function superAdminGuard(c: Context, next: Next) {
   const auth = c.get('auth');
-  if (auth.adminRole !== 'super_admin') {
+  if (auth?.adminRole !== 'super_admin') {
     return c.json({ error: '需要超级管理员权限' }, 403);
   }
   await next();

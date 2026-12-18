@@ -21,9 +21,19 @@ vi.mock('../src/utils/logger.js', () => ({
 }));
 
 import { adminApiTokens } from '../src/routes/admin/api-tokens.js';
+import type { AuthContext } from '../src/middleware/auth.js';
 
-function makeApp() {
+// 真实部署中 authMiddleware 先于路由填充 c.get('auth').adminRole；此处用
+// 注入中间件模拟（role 可指定，默认 super_admin——superAdminGuard 放行；
+// 其余 AuthContext 字段对 guard 不可见，省略）。
+type AdminRole = NonNullable<AuthContext['adminRole']>;
+
+function makeApp(role: AdminRole = 'super_admin') {
   const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('auth', { adminRole: role } as AuthContext);
+    return next();
+  });
   app.route('/admin/api-tokens', adminApiTokens);
   return app;
 }
@@ -108,6 +118,27 @@ describe('POST /admin/api-tokens', () => {
     const body = await res.json();
     expect(body.error).toContain('admins');
     expect(body.error).toContain('users');
+  });
+});
+
+describe('superAdminGuard（管理权限仅超管）', () => {
+  it('admin / group_admin / user 角色 → 403，仓储不被触碰', async () => {
+    const roles: AdminRole[] = ['admin', 'group_admin', 'user'];
+    for (const role of roles) {
+      const res = await makeApp(role).request('/admin/api-tokens');
+      if (res.status !== 403) throw new Error(`role=${role} 应 403，实际 ${res.status}`);
+      const body = await res.json();
+      expect(body.error).toContain('超级管理员');
+    }
+    expect(mockList).not.toHaveBeenCalled();
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it('无 auth 上下文（未认证直达）→ 403', async () => {
+    const app = new Hono();
+    app.route('/admin/api-tokens', adminApiTokens);
+    const res = await app.request('/admin/api-tokens');
+    expect(res.status).toBe(403);
   });
 });
 

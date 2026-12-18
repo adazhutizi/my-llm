@@ -298,6 +298,16 @@ export function revealApiKey(id: number): Promise<{ id: number; keySecret: strin
   return fetchUnwrap<{ id: number; keySecret: string }>(`/api-keys/${id}/secret`);
 }
 
+/** 密钥登录用户自助轮换自己一对一密钥的上游凭证（仅换凭证，服务商不变；
+ * 后端换绑即解除进行中/已预约的借调，与管理员编辑同口径）。 */
+export function rotateUpstreamKey(id: number, upstreamApiKey: string): Promise<{ success: boolean; id: number }> {
+  return fetchUnwrap<{ success: boolean; id: number }>(`/api-keys/${id}/upstream-key`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ upstreamApiKey }),
+  });
+}
+
 /** 设置/替换一对一 key 的上游借调（覆盖语义） */
 export function borrowUpstreamKey(id: number, data: BorrowUpstreamRequest): Promise<ApiKey> {
   return fetchUnwrap<ApiKey>(`/api-keys/${id}/borrow`, { method: 'POST', body: JSON.stringify(data) });

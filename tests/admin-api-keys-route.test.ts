@@ -21,6 +21,13 @@ vi.mock('../src/services/api-key.js', () => ({
   generateApiKey: vi.fn(),
 }));
 
+// 自助轮换端点记审计日志（pino warn）——getLogger 未初始化即抛，须 mock。
+const mockLogger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock('../src/utils/logger.js', () => ({
+  createLogger: () => mockLogger,
+  getLogger: () => mockLogger,
+}));
+
 import { adminApiKeys } from '../src/routes/admin/api-keys.js';
 import {
   getApiKeyById,
@@ -589,6 +596,115 @@ describe('DELETE /admin/api-keys/:id/borrow - manual restore', () => {
 
     expect(res.status).toBe(400);
     expect(mockedClearApiKeyBorrow).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /admin/api-keys/:id/upstream-key — 密钥登录用户自助轮换上游凭证', () => {
+  // 真实部署 authMiddleware 先填充 c.get('auth')；scopedViewerOwnsKey 对
+  // user 逐 key 归属判定（key.userId === auth.userId），admin/无 auth 恒过。
+  // group_admin 在 adminAuthMiddleware 层即被白名单拒（pattern 规则
+  // roles:['user']），到不了本路由。
+  function makeApp(auth?: Record<string, unknown>) {
+    const app = new Hono();
+    if (auth) {
+      app.use('*', async (c, next) => {
+        c.set('auth', auth as never);
+        return next();
+      });
+    }
+    app.route('/', adminApiKeys);
+    return app;
+  }
+
+  const ownDedicated = {
+    ...existingKey,
+    id: 7,
+    mode: 'dedicated',
+    userId: 10,
+    providerId: 2,
+    upstreamApiKeyEnc: 'sk-original',
+    borrow: null,
+  };
+  const userAuth = { mode: 'admin', adminRole: 'user', userId: 10 };
+
+  function post(body: unknown, id: number | string = 7, auth?: Record<string, unknown>) {
+    return makeApp(auth).request(`/${id}/upstream-key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it('归属自己的 dedicated key → 200：先清借调再写新凭证（换绑即解除），明文不回显', async () => {
+    mockedGetApiKeyById.mockResolvedValue(ownDedicated as never);
+    mockedClearApiKeyBorrow.mockResolvedValue();
+    mockedUpdateApiKey.mockResolvedValue();
+
+    const res = await post({ upstreamApiKey: ' sk-new ' }, 7, userAuth);
+
+    expect(res.status).toBe(200);
+    // trim 后写入；清借调在写凭证之前（同管理员 PATCH 口径）
+    expect(mockedClearApiKeyBorrow).toHaveBeenCalledWith(7);
+    expect(mockedUpdateApiKey).toHaveBeenCalledWith(7, { upstreamApiKey: 'sk-new' });
+    expect(mockedClearApiKeyBorrow.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedUpdateApiKey.mock.invocationCallOrder[0],
+    );
+    const body = await res.json();
+    expect(body.data.success).toBe(true);
+    expect(JSON.stringify(body)).not.toContain('sk-new');
+    expect(mockLogger.warn).toHaveBeenCalled();
+  });
+
+  it('别人的 key（user 越权）→ 404 不透露存在性，不动库', async () => {
+    mockedGetApiKeyById.mockResolvedValue({ ...ownDedicated, userId: 99 } as never);
+
+    const res = await post({ upstreamApiKey: 'sk-new' }, 7, userAuth);
+
+    expect(res.status).toBe(404);
+    expect(mockedClearApiKeyBorrow).not.toHaveBeenCalled();
+    expect(mockedUpdateApiKey).not.toHaveBeenCalled();
+  });
+
+  it('无主 dedicated key（userId=null）对 user 同样 404', async () => {
+    mockedGetApiKeyById.mockResolvedValue({ ...ownDedicated, userId: null } as never);
+
+    const res = await post({ upstreamApiKey: 'sk-new' }, 7, userAuth);
+
+    expect(res.status).toBe(404);
+    expect(mockedUpdateApiKey).not.toHaveBeenCalled();
+  });
+
+  it('非 dedicated 模式 → 400', async () => {
+    mockedGetApiKeyById.mockResolvedValue({ ...existingKey, mode: 'user', userId: 10 } as never);
+
+    const res = await post({ upstreamApiKey: 'sk-new' }, 1, userAuth);
+
+    expect(res.status).toBe(400);
+    expect(mockedUpdateApiKey).not.toHaveBeenCalled();
+    expect(mockedClearApiKeyBorrow).not.toHaveBeenCalled();
+  });
+
+  it('凭证空/纯空白 → 400；key 不存在 → 404；非法 id → 400', async () => {
+    mockedGetApiKeyById.mockResolvedValue(ownDedicated as never);
+    expect((await post({ upstreamApiKey: '   ' }, 7, userAuth)).status).toBe(400);
+    expect((await post({}, 7, userAuth)).status).toBe(400);
+
+    mockedGetApiKeyById.mockResolvedValue(null as never);
+    expect((await post({ upstreamApiKey: 'sk' }, 999, userAuth)).status).toBe(404);
+
+    expect((await post({ upstreamApiKey: 'sk' }, 'abc', userAuth)).status).toBe(400);
+    expect(mockedUpdateApiKey).not.toHaveBeenCalled();
+  });
+
+  it('管理员/无 auth 上下文（非受限查看者）→ 恒过归属检查，正常轮换', async () => {
+    mockedGetApiKeyById.mockResolvedValue({ ...ownDedicated, userId: null } as never);
+    mockedClearApiKeyBorrow.mockResolvedValue();
+    mockedUpdateApiKey.mockResolvedValue();
+
+    const res = await post({ upstreamApiKey: 'sk-admin-rotated' }, 7);
+
+    expect(res.status).toBe(200);
+    expect(mockedUpdateApiKey).toHaveBeenCalledWith(7, { upstreamApiKey: 'sk-admin-rotated' });
   });
 });
 

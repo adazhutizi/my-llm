@@ -35,6 +35,7 @@ import {
 import { InlineMultiCombobox } from '@/components/inline-multi-combobox';
 import type { ComboboxOption } from '@/components/inline-combobox';
 import { listAdminApiTokens, createAdminApiToken, revokeAdminApiToken } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import type { AdminApiToken, CreateAdminApiTokenResponse } from '@/lib/types';
 import { formatDateTime, toBeijingDateTimeLocal } from '@/lib/utils';
 import { Loader2, Plus, Trash2, Check, Copy } from 'lucide-react';
@@ -96,6 +97,22 @@ export default function AdminApiTokensPage() {
   useEffect(() => {
     void load();
   }, []);
+
+  // 仅超级管理员可管理对接密钥（后端 superAdminGuard 同口径；与 admins 页
+  // 同款防御——菜单已隐藏，此处兜住手输 URL / 旧标签页的情况）。
+  const { user } = useAuth();
+  if (user?.role !== 'super_admin') {
+    return (
+      <AppLayout>
+        <div className="flex items-center justify-center min-h-[60vh]">
+          <div className="text-center">
+            <p className="text-lg font-semibold">无权限</p>
+            <p className="mt-1 text-sm text-muted-foreground">仅超级管理员可访问此页面。</p>
+          </div>
+        </div>
+      </AppLayout>
+    );
+  }
 
   async function handleCreate() {
     setCreateError(null);

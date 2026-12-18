@@ -6,12 +6,18 @@ import {
   revokeAdminApiToken,
   type AdminApiTokenAccessLevel,
 } from '../../db/repositories/admin-api-tokens.js';
+import { superAdminGuard } from '../../middleware/admin-auth.js';
 import { getLogger } from '../../utils/logger.js';
 
-// 对接密钥管理（仅人类管理员 JWT 可达——api-tokens 不在 ADMIN_API_TOKEN_SCOPES
-// 清单，静态密钥访问本路由在 adminAuthMiddleware 被 403，杜绝自我复制提权）。
+// 对接密钥管理——三道防线：
+// ① 仅 super_admin JWT（superAdminGuard，与 /admin/admins 同款；普通 admin
+//   不可管理对接密钥——静态长期凭证的签发面收窄到超管）；② viewer 白名单
+//   不含本路由（user/group_admin 403）；③ api-tokens 不在 ADMIN_API_TOKEN_
+//   SCOPES 清单（sys_sk_ 静态密钥 403，杜绝自我复制提权）。
 
 export const adminApiTokens = new Hono();
+
+adminApiTokens.use('*', superAdminGuard);
 
 // GET /admin/api-tokens — 列表（脱敏：tokenSecret 不出库；明文仅创建时返回一次）
 adminApiTokens.get('/', async (c) => {
