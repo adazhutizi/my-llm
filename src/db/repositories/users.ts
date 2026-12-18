@@ -119,3 +119,19 @@ export async function deleteUser(id: number) {
   const db = getDb();
   await db.delete(users).where(eq(users.id, id));
 }
+
+/**
+ * 按用户标识精确点查内部 id（外部系统对接用，2026-12）：identifier 是对
+ * 外唯一锚点（username 可重名、内部 id 对外不可见），统计/日志类接口的
+ * identifier 过滤参数都经此换算。找不到返回 null —— 调用方以「过滤无匹配
+ * = 空结果」的统计语义处理（恒空哨兵 userId=0，见路由层注释），不 404。
+ */
+export async function getUserIdByIdentifier(identifier: string): Promise<number | null> {
+  const db = getDb();
+  const [row] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.identifier, identifier))
+    .limit(1);
+  return row?.id ?? null;
+}

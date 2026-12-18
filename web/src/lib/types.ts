@@ -463,6 +463,27 @@ export interface ModelCleanupResult {
   usageRecords: number;
 }
 
+// ── 对接密钥（外部系统调管理接口的静态令牌 sys_sk_） ──────────────────────
+
+/** 列表行（脱敏：无明文；明文仅创建响应返回一次）。 */
+export interface AdminApiToken {
+  id: number;
+  name: string;
+  tokenPrefix: string;
+  accessLevel: 'readonly' | 'readwrite';
+  /** 资源白名单（/admin/<resource> 第一段）。 */
+  scopes: string[];
+  status: 'active' | 'revoked';
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
+/** 创建响应 = 列表行 + token（sys_sk_ 明文，仅此一次）。 */
+export interface CreateAdminApiTokenResponse extends AdminApiToken {
+  token: string;
+}
+
 // ── 智能分析 Agent (chat) ─────────────────────────────────────────────────
 // The /analysis page streams an agent run over SSE. Each assistant turn may
 // fire several tool calls (cards) before producing its markdown answer.

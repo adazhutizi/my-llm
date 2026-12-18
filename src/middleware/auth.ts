@@ -3,6 +3,7 @@ import { sign } from 'hono/jwt';
 import { validateApiKey, detectKeyMode } from '../services/api-key.js';
 import { isBorrowActive, isBorrowExpired } from '../services/borrow.js';
 import { clearApiKeyBorrow } from '../db/repositories/api-keys.js';
+import { validateAdminApiToken } from '../db/repositories/admin-api-tokens.js';
 import { verifyJwtToken } from '../services/admin-auth.js';
 import { getConfig } from '../config/index.js';
 import { getDb } from '../db/index.js';
@@ -24,7 +25,7 @@ export interface AuthContext {
   appExternalUid?: string;
   featureId?: string;
   permissions?: Record<string, unknown>;
-  authMethod?: 'api_key' | 'jwt';
+  authMethod?: 'api_key' | 'jwt' | 'static_token';
   adminUserId?: number;
   adminUsername?: string;
   adminRole?: 'admin' | 'super_admin' | 'group_admin' | 'user';
@@ -37,6 +38,13 @@ export interface AuthContext {
    * 的 sub=users.id 不同源，判定一律走本字段而非 userId。
    */
   adminGroupIds?: number[];
+  // ── 外部系统对接静态密钥（sys_sk_，2026-12）──
+  // adminTokenId 存在 = 本次认证来自对接密钥而非人类 JWT。权限收口在
+  // adminAuthMiddleware：readonly 拒写方法 + scope 资源白名单（/admin/<第一段>）。
+  adminTokenId?: number;
+  adminTokenName?: string;
+  adminTokenLevel?: 'readonly' | 'readwrite';
+  adminTokenScopes?: string[];
   // Dedicated (one-to-one) mode fields
   providerId?: number;
   providerBaseUrl?: string;
@@ -145,6 +153,39 @@ export async function authMiddleware(c: Context, next: Next) {
       );
       c.header('X-Renewed-Token', fresh);
     }
+    return;
+  }
+
+  // ── 管理对接静态密钥（sys_sk_）分支（2026-12，外部系统集成用）──
+  // 静态长期密钥直接调 /admin/*，无需账号密码换 JWT（无登录/续期/过期重登）。
+  // 仅管理路径有效——sys_sk_ 打 LLM 链（/openai/* /anthropic/*）在这里被拒；
+  // 反向 LLM 密钥（usr/app/adm/ded_sk_）也进不了本分支（前缀不匹配）。
+  // 密钥校验（active/未过期）与权限（readonly 拒写 × scope 白名单）分别在
+  // repositories/admin-api-tokens.ts 与 adminAuthMiddleware 收口。
+  if (token.startsWith('sys_sk_')) {
+    if (!path.startsWith('/admin')) {
+      const error = Errors.authFailed('Static admin token is only valid for admin routes');
+      return c.json(formatErrorForPath(path, error), error.statusCode);
+    }
+    const record = await validateAdminApiToken(token);
+    if (!record) {
+      const error = Errors.authFailed('Invalid, revoked or expired admin token');
+      return c.json(formatErrorForPath(path, error), error.statusCode);
+    }
+    // adminRole='admin'：非受限查看者（过 adminAuthMiddleware 的 viewer 检查），
+    // superAdminGuard（≠super_admin）拒其进管理账户页；真正的最小权限由
+    // adminTokenScopes 在 adminAuthMiddleware 执行。
+    c.set('auth', {
+      mode: 'admin' as const,
+      keyId: 0,
+      authMethod: 'static_token',
+      adminRole: 'admin' as const,
+      adminTokenId: record.id,
+      adminTokenName: record.name,
+      adminTokenLevel: record.accessLevel,
+      adminTokenScopes: record.scopes,
+    });
+    await next();
     return;
   }
 

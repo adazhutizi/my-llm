@@ -311,6 +311,23 @@ export const QUERYABLE_TABLES: readonly TableMeta[] = [
       { name: 'updated_at', kind: 'datetime', desc: '更新时间' },
     ],
   },
+  {
+    name: 'admin_api_tokens',
+    desc: '外部系统对接密钥（sys_sk_，静态长期密钥调管理接口；两档权限 × scope 资源白名单）',
+    columns: [
+      { name: 'id', kind: 'bigint', desc: '行 id' },
+      { name: 'name', kind: 'string', desc: '备注名（对接系统名）' },
+      { name: 'token_prefix', kind: 'string', desc: '展示用密钥前缀（前 12 字符）' },
+      { name: 'token_secret', kind: 'string', desc: '密钥明文（sensitive：禁止查询）', sensitive: true },
+      { name: 'access_level', kind: 'enum', desc: '权限档位：readonly=只读（仅 GET/HEAD），readwrite=读写', enumValues: ['readonly', 'readwrite'] },
+      { name: 'scopes', kind: 'json', desc: '资源白名单数组（/admin/<资源> 第一段，如 users、api-keys、usage）' },
+      { name: 'status', kind: 'enum', desc: '状态：active=生效，revoked=已撤销', enumValues: ['active', 'revoked'] },
+      { name: 'last_used_at', kind: 'datetime', desc: '最后使用时间，可空' },
+      { name: 'expires_at', kind: 'datetime', desc: '过期时间，空=永不过期' },
+      { name: 'created_at', kind: 'datetime', desc: '创建时间' },
+      { name: 'updated_at', kind: 'datetime', desc: '更新时间' },
+    ],
+  },
 ];
 
 // ─── Derived indices (computed once at module load) ──────────────────────────

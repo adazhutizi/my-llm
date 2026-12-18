@@ -26,7 +26,7 @@ import {
   AnalysisIcon,
   ReportIcon,
 } from '@/components/icons';
-import { LogOut, Loader2 } from 'lucide-react';
+import { LogOut, Loader2, Plug } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 const navItems: {
@@ -56,6 +56,9 @@ const navItems: {
   { href: '/logs', label: '请求日志', icon: LogIcon, userVisible: true },
   { href: '/analysis', label: '智能分析', icon: AnalysisIcon },
   { href: '/settings', label: '系统设置', icon: SettingsIcon },
+  // 对接密钥（sys_sk_ 静态令牌管理）：仅管理员可见——不标 userVisible/
+  // groupAdminVisible，与后端（api-tokens 不在 VIEWER_ALLOWED）同口径。
+  { href: '/api-tokens', label: '对接密钥', icon: Plug },
   { href: '/admins', label: '管理账户', icon: AdminIcon, superAdminOnly: true },
 ];
 

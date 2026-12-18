@@ -41,6 +41,8 @@ import type {
   ReportGranularity,
   ModelRecordRow,
   ModelCleanupResult,
+  AdminApiToken,
+  CreateAdminApiTokenResponse,
 } from './types';
 import { beijingTodayStart } from './utils';
 
@@ -760,6 +762,35 @@ export function cleanupModelRecords(models: string[]): Promise<ModelCleanupResul
   return fetchUnwrap<ModelCleanupResult>('/settings/model-records/cleanup', {
     method: 'POST',
     body: JSON.stringify({ models }),
+  });
+}
+
+// ── 对接密钥（外部系统调管理接口的静态令牌 sys_sk_） ──────────────────────
+// 管理页面数据源；外部系统侧则直接带 Authorization: Bearer sys_sk_… 调
+// /admin/*（无需登录换 JWT，权限=两档 × scope 白名单在服务端收口）。
+
+/** List admin API tokens (masked — no plaintext). */
+export function listAdminApiTokens(): Promise<AdminApiToken[]> {
+  return fetchUnwrap<AdminApiToken[]>('/api-tokens');
+}
+
+/** Create an admin API token. The plaintext token is returned exactly once. */
+export function createAdminApiToken(payload: {
+  name: string;
+  accessLevel: 'readonly' | 'readwrite';
+  scopes: string[];
+  expiresAt?: string | null;
+}): Promise<CreateAdminApiTokenResponse> {
+  return fetchUnwrap<CreateAdminApiTokenResponse>('/api-tokens', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+/** Revoke an admin API token (idempotent). */
+export function revokeAdminApiToken(id: number): Promise<{ success: boolean; id: number }> {
+  return fetchUnwrap<{ success: boolean; id: number }>(`/api-tokens/${id}`, {
+    method: 'DELETE',
   });
 }
 

@@ -9,6 +9,8 @@ import {
 import { GatewayError } from '../../utils/errors.js';
 import { generateLogSummary, getCachedSummary } from '../../services/log-summary.js';
 import { isScopedViewerRole, userInGroups } from '../../middleware/admin-auth.js';
+import { getUserIdByIdentifier } from '../../db/repositories/users.js';
+import { readFilterSource } from '../../utils/filter-source.js';
 import type { AuthContext } from '../../middleware/auth.js';
 
 export const adminLogs = new Hono();
@@ -47,28 +49,41 @@ async function logNotOwnedByScopedViewer(
 }
 
 // GET /admin/logs - query request logs with filters
-adminLogs.get('/', async (c) => {
-  const page = Number(c.req.query('page') ?? 1);
-  const pageSize = Number(c.req.query('pageSize') ?? 20);
+// GET（query）/ POST（JSON body，WAF 友好，见 utils/filter-source.ts）双方法，
+// 参数同名同义；POST 查询对 readonly 对接密钥放行（QUERY_POST_ENDPOINTS）。
+async function listLogsHandler(c: import('hono').Context) {
+  const q = await readFilterSource(c);
+  if (q === null) return c.json({ error: 'Invalid JSON body' }, 400);
+  const page = Number(q.get('page') ?? 1);
+  const pageSize = Number(q.get('pageSize') ?? 20);
 
-  const apiKeyId = c.req.query('apiKeyId') ? Number(c.req.query('apiKeyId')) : undefined;
-  const appId = c.req.query('appId') ? Number(c.req.query('appId')) : undefined;
+  const apiKeyId = q.get('apiKeyId') ? Number(q.get('apiKeyId')) : undefined;
+  const appId = q.get('appId') ? Number(q.get('appId')) : undefined;
+  // identifier → userId 换算（外部系统对接，2026-12）：identifier 是对外唯一
+  // 锚点；与 userId 互斥（同传 400）；找不到 → 0 哨兵恒空（统计语义）。
+  const identifier = q.get('identifier')?.trim() || undefined;
+  let queryUserId = q.get('userId') ? Number(q.get('userId')) : undefined;
+  if (identifier !== undefined) {
+    if (queryUserId !== undefined) {
+      return c.json({ error: 'userId 与 identifier 不能同时传入' }, 400);
+    }
+    queryUserId = (await getUserIdByIdentifier(identifier)) ?? 0;
+  }
   // 受限查看者强制范围（见 scopedViewerFilters）：user 覆盖 userId；group_admin
   // 注入 groupIds（成员子查询与其余过滤 AND 交集，只能收窄）。
   const scope = scopedViewerFilters(c.get('auth'));
-  const userId = scope.userId
-    ?? (c.req.query('userId') ? Number(c.req.query('userId')) : undefined);
-  const groupId = c.req.query('groupId') ? Number(c.req.query('groupId')) : undefined;
-  const model = c.req.query('model') || undefined;
-  const statusCode = c.req.query('statusCode') ? Number(c.req.query('statusCode')) : undefined;
-  const appUserId = c.req.query('appUserId') || undefined;
-  const featureId = c.req.query('featureId') || undefined;
-  const provider = c.req.query('provider') || undefined;
-  const requestPath = c.req.query('requestPath') || undefined;
-  const userAgent = c.req.query('userAgent') || undefined;
-  const startDate = c.req.query('startDate') ? new Date(c.req.query('startDate')!) : undefined;
-  const endDate = c.req.query('endDate') ? new Date(c.req.query('endDate')!) : undefined;
-  const hideArchived = c.req.query('hideArchived') === 'true';
+  const userId = scope.userId ?? queryUserId;
+  const groupId = q.get('groupId') ? Number(q.get('groupId')) : undefined;
+  const model = q.get('model') || undefined;
+  const statusCode = q.get('statusCode') ? Number(q.get('statusCode')) : undefined;
+  const appUserId = q.get('appUserId') || undefined;
+  const featureId = q.get('featureId') || undefined;
+  const provider = q.get('provider') || undefined;
+  const requestPath = q.get('requestPath') || undefined;
+  const userAgent = q.get('userAgent') || undefined;
+  const startDate = q.get('startDate') ? new Date(q.get('startDate')!) : undefined;
+  const endDate = q.get('endDate') ? new Date(q.get('endDate')!) : undefined;
+  const hideArchived = q.get('hideArchived') === 'true';
 
   const result = await listRequestLogs(
     { apiKeyId, appId, userId, groupId, groupIds: scope.groupIds, model, provider, statusCode, appUserId, featureId, requestPath, userAgent, startDate, endDate, hideArchived },
@@ -79,7 +94,10 @@ adminLogs.get('/', async (c) => {
     data: result.items,
     pagination: { page, pageSize, total: result.total },
   });
-});
+}
+
+adminLogs.get('/', listLogsHandler);
+adminLogs.post('/', listLogsHandler);
 
 // GET /admin/logs/filter-options - distinct values for filter dropdowns
 adminLogs.get('/filter-options', async (c) => {

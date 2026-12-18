@@ -749,7 +749,7 @@ describe('list_queryable_tables', () => {
     expect(names).toContain('api_keys');
     expect(names).toContain('ua_policies');
     expect(names).toContain('borrow_requests'); // 15th queryable table (2026-12 自助借调)
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(16);
 
     const apiKeys = res.tables.find((x) => x.name === 'api_keys')!;
     expect(apiKeys.columns.find((c) => c.name === 'key_secret')?.sensitive).toBe(true);

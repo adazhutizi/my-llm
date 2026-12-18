@@ -18,6 +18,7 @@ import { models } from './routes/openai/models.js';
 import { imageGenerations } from './routes/openai/images-generations.js';
 import { messages } from './routes/anthropic/messages.js';
 import { adminApiKeys } from './routes/admin/api-keys.js';
+import { adminApiTokens } from './routes/admin/api-tokens.js';
 import { adminBorrowRequests } from './routes/admin/borrow-requests.js';
 import { adminUsers } from './routes/admin/users.js';
 import { adminUserGroups } from './routes/admin/user-groups.js';
@@ -93,6 +94,10 @@ app.route('/admin/auth', adminAuth);
 
 app.use('/admin/*', authMiddleware);
 app.use('/admin/*', adminAuthMiddleware);
+// 对接密钥（sys_sk_ 静态令牌）管理：仅人类管理员 JWT 可达（api-tokens 不在
+// ADMIN_API_TOKEN_SCOPES 清单，静态密钥访问此路由被 adminAuthMiddleware 403，
+// 杜绝自我复制提权）。同样必须注册在 adminQuotas 之前（/:type/:id 捕获）。
+app.route('/admin/api-tokens', adminApiTokens);
 app.route('/admin/api-keys', adminApiKeys);
 // 自助借调申请（密钥登录 user 专属，见 routes/admin/borrow-requests.ts）。
 // Same reason as /admin/settings etc. below — adminQuotas' /:type/:id would

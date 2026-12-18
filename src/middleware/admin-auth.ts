@@ -69,6 +69,32 @@ export function isScopedViewerRole(role: string | undefined): boolean {
   return role === 'user' || role === 'group_admin';
 }
 
+/**
+ * POST 查询端点清单（2026-12，WAF 友好查询）：查询类端点同时支持 POST +
+ * JSON body 传过滤条件（URL query 中的复杂值易被 WAF 误杀），这些 POST 与
+ * GET 同为**查询语义**，readonly 对接密钥也放行。精确路径匹配（全部为固定
+ * 路径、无参数段）——写语义的 POST（创建/归并/AI 小结/配额恢复等）不在
+ * 清单内，readonly 仍然拒绝。VIEWER_ALLOWED（user/group_admin）不受此清单
+ * 影响，仍按各自 GET-only 白名单。
+ */
+const QUERY_POST_ENDPOINTS: ReadonlySet<string> = new Set([
+  '/admin/usage/overview',
+  '/admin/usage/trends',
+  '/admin/usage/by-key',
+  '/admin/usage/by-app',
+  '/admin/usage/by-user',
+  '/admin/usage/by-model',
+  '/admin/usage/by-users',
+  '/admin/usage/by-app-user',
+  '/admin/usage/by-feature',
+  '/admin/reports/overview',
+  '/admin/reports/trends',
+  '/admin/reports/by-model',
+  '/admin/reports/by-provider',
+  '/admin/reports/by-status',
+  '/admin/logs',
+]);
+
 export async function adminAuthMiddleware(c: Context, next: Next) {
   const auth = c.get('auth');
   if (auth.mode !== 'admin') {
@@ -90,6 +116,31 @@ export async function adminAuthMiddleware(c: Context, next: Next) {
           ? '密钥登录账户仅可查看自己的报表、日志、密钥配置，以及使用自助借调'
           : '分组管理员仅可查看概览与所辖分组成员的报表、日志与密钥配置';
       return c.json({ error: hint }, 403);
+    }
+  }
+  // ── 外部系统对接静态密钥（sys_sk_）的权限收口 ──
+  // 两层判定（authMiddleware 已完成身份校验）：① access_level=readonly 拒绝
+  // 一切写方法（GET/HEAD 之外，POST 查询端点清单除外——见 QUERY_POST_ENDPOINTS）；
+  // ② scope 资源白名单——/admin/<第一段> 的资源名必须显式在密钥的 scopes 里
+  // （admins/auth/analysis/borrow-requests/api-tokens 不在可选清单，天然永远
+  // 403：静态密钥不能管理管理员账户、不能自我复制）。错误消息带资源名，
+  // 方便对接方自查配置。
+  if (auth.adminTokenId != null) {
+    const level = auth.adminTokenLevel ?? 'readonly';
+    const method = c.req.method;
+    const path = c.req.path;
+    if (
+      level === 'readonly' &&
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      !(method === 'POST' && QUERY_POST_ENDPOINTS.has(path))
+    ) {
+      return c.json({ error: `对接密钥为只读权限，不允许 ${method} 请求` }, 403);
+    }
+    const resource = path.split('/')[2] ?? '';
+    const scopes = auth.adminTokenScopes ?? [];
+    if (!scopes.includes(resource)) {
+      return c.json({ error: `对接密钥未授权访问资源「${resource}」` }, 403);
     }
   }
   await next();

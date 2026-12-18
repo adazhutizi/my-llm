@@ -491,6 +491,33 @@ export const systemSettings = mysqlTable(
   }),
 );
 
+// ─── admin_api_tokens ────────────────────────────────────────────────────────
+
+// 外部系统对接密钥（sys_sk_）：静态长期密钥直接调 /admin/* 管理接口，无需
+// 账号密码登录换 JWT。两档权限（readonly=仅 GET/HEAD；readwrite=全方法）×
+// scope 资源白名单（/admin/<resource> 第一段，清单见 repositories/
+// admin-api-tokens.ts 的 ADMIN_API_TOKEN_SCOPES）构成最小权限面。刻意**不进
+// scope 清单的资源**（admins/auth/analysis/borrow-requests/api-tokens 自身）
+// 永远 403——静态密钥不能管理管理员账户、不能自我复制。
+// tokenSecret 明文存储+明文匹配（与 api_keys 同已知 trade-off）；认证路径
+// **无缓存直查 DB**（token_secret UNIQUE 点查）→ 撤销即时生效。
+export const adminApiTokens = mysqlTable('admin_api_tokens', {
+  id: bigint('id', { mode: 'number', unsigned: true }).primaryKey().autoincrement(),
+  // 备注名（对接系统名，如 "运维平台"）
+  name: varchar('name', { length: 100 }).notNull(),
+  // 展示用前缀（前 12 字符，同 api_keys.keyPrefix 口径；全量明文仅创建时返回一次）
+  tokenPrefix: varchar('token_prefix', { length: 20 }).notNull(),
+  tokenSecret: varchar('token_secret', { length: 100 }).notNull().unique(),
+  accessLevel: mysqlEnum('access_level', ['readonly', 'readwrite']).notNull(),
+  // 资源白名单：ADMIN_API_TOKEN_SCOPES 的子集（json 数组）
+  scopes: json('scopes').notNull(),
+  status: mysqlEnum('status', ['active', 'revoked']).notNull().default('active'),
+  lastUsedAt: datetime('last_used_at'),
+  expiresAt: datetime('expires_at'),
+  createdAt: datetime('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime('updated_at').notNull().default(sql`CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`),
+});
+
 // ─── re-exports for convenience ──────────────────────────────────────────────
 
 export const schema = {
@@ -511,6 +538,7 @@ export const schema = {
   adminGroupAssignments,
   borrowRequests,
   systemSettings,
+  adminApiTokens,
 };
 
 export type Schema = typeof schema;
