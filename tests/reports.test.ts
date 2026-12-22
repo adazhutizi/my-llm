@@ -377,7 +377,7 @@ describe('reports routes', () => {
 // ── Cost estimation(价格 × 用量)──────────────────────────────────────
 
 describe('getReportCostByModel', () => {
-  it('group by model,张数列映射,token 列 NULL 归 0,LIMIT 50', async () => {
+  it('group by model,张数列映射,token 列 NULL 归 0;求和查询禁止 LIMIT(截断=真丢费用)', async () => {
     const chain = setupSelect([
       { model: 'gpt-4o', totalRequests: '3', totalImages: '7', totalPromptTokens: '100', totalCompletionTokens: '50', totalCacheReadTokens: null, totalCacheCreationTokens: null },
       { model: null, totalRequests: '1', totalImages: '1', totalPromptTokens: null, totalCompletionTokens: null, totalCacheReadTokens: null, totalCacheCreationTokens: null },
@@ -390,7 +390,8 @@ describe('getReportCostByModel', () => {
       { model: null, totalRequests: 1, totalImages: 1, totalPromptTokens: 0, totalCompletionTokens: 0, totalCacheReadTokens: 0, totalCacheCreationTokens: 0 },
     ]);
     expect(chain.groupBy).toHaveBeenCalled();
-    expect(chain.limit).toHaveBeenCalledWith(50);
+    // 费用 KPI/总额数据源:distinct 模型数超限截断会静默丢钱,钉死无 LIMIT。
+    expect(chain.limit).not.toHaveBeenCalled();
   });
 
   it('LEFT JOIN api_keys 且 WHERE 恒含 dedicated 排除条件(即使无过滤)', async () => {

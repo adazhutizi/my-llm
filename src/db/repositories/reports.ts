@@ -361,6 +361,10 @@ function costWhere(filters: ReportFilters): SQL {
   return base ? (and(base, NOT_DEDICATED) as SQL) : NOT_DEDICATED;
 }
 
+// 注意:本函数是费用 KPI/总额的数据源(求和查询),**禁止加 LIMIT**——
+// distinct 模型数 = request_logs.model 词表大小(客户端填错的未登记名也会落
+// 进来),超限截断会真丢费用(且无从察觉);ORDER BY 仅稳定输出顺序。
+// 对照 getReportByModel 等分布图查询的 LIMIT 50 只是图表可读性截断,不参与求和。
 export async function getReportCostByModel(filters: ReportFilters): Promise<ReportCostModelRow[]> {
   const db = getDb();
   const where = costWhere(filters);
@@ -382,15 +386,13 @@ export async function getReportCostByModel(filters: ReportFilters): Promise<Repo
         .where(where)
         .groupBy(requestLogs.model)
         .orderBy(sql`${SUM_TOKENS} DESC`)
-        .limit(50)
     : await db
         .select(selectShape)
         .from(requestLogs)
         .leftJoin(apiKeys, DEDICATED_KEY_JOIN)
         .where(where)
         .groupBy(requestLogs.model)
-        .orderBy(sql`${SUM_TOKENS} DESC`)
-        .limit(50);
+        .orderBy(sql`${SUM_TOKENS} DESC`);
   return rows.map((row) => ({
     model: row.model ?? null,
     totalRequests: Number(row.totalRequests ?? 0),
@@ -425,6 +427,9 @@ export async function getReportCostTrendRows(
     totalCacheReadTokens: SUM_CACHE_READ,
     totalCacheCreationTokens: SUM_CACHE_CREATE,
   };
+  // LIMIT 100_000 是「桶 × 模型」行数护栏(极端超限时趋势尾部截断,总额以
+  // getReportCostByModel 的无 LIMIT 求和为准);hour 粒度近 48h × 数百模型也
+  // 远够,不设护栏则防御性差。
   const rows = logFilterNeedsDetails(filters)
     ? await db
         .select(selectShape)
