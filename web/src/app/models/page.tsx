@@ -108,7 +108,7 @@ function formatPricingSummary(pricing: ModelPricing | null): string {
   if (pricing.mode === 'per_image') {
     return `${sym}${pricing.perImage} / 张`;
   }
-  return `${sym}${pricing.input} → ${sym}${pricing.output} /1M`;
+  return `${sym}${pricing.input}${pricing.cache ? `（缓存 ${sym}${pricing.cache}）` : ''} → ${sym}${pricing.output} /1M`;
 }
 
 export default function ModelsPage() {
@@ -283,7 +283,7 @@ export default function ModelsPage() {
             title={
               m.pricing?.mode === 'per_image'
                 ? `按张计费:${CURRENCY_SYMBOL[m.pricing.currency]}${m.pricing.perImage}/张`
-                : `每 1M tokens:输入 ${CURRENCY_SYMBOL[m.pricing!.currency]}${m.pricing!.input}、输出 ${CURRENCY_SYMBOL[m.pricing!.currency]}${m.pricing!.output}、缓存 ${CURRENCY_SYMBOL[m.pricing!.currency]}${m.pricing!.cache}`
+                : `每 1M tokens:输入 ${CURRENCY_SYMBOL[m.pricing!.currency]}${m.pricing!.input}${m.pricing!.cache ? `（缓存 ${CURRENCY_SYMBOL[m.pricing!.currency]}${m.pricing!.cache}）` : ''}、输出 ${CURRENCY_SYMBOL[m.pricing!.currency]}${m.pricing!.output}`
             }
           >
             {summary}
