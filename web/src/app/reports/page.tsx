@@ -533,7 +533,9 @@ function ReportsPageContent() {
           subtitle={`${dateFrom ? dateFrom.slice(0, 10) : ''} ~ ${dateTo ? dateTo.slice(0, 10) : ''}`}
           icon={<AlertTriangle className="h-6 w-6" />}
         />
-        {/* 预估费用:分币种小计(不折算);无任何价格配置时提示去模型页配置 */}
+        {/* 预估费用:分币种小计(不折算)。dedicated(一对一)密钥原样透传、
+            不走虚拟模型,后端 cost 查询恒排除其流量——常驻提示防口径误导;
+            无任何价格配置时提示去模型页配置。 */}
         <StatCard
           title="预估费用"
           value={
@@ -547,11 +549,16 @@ function ReportsPageContent() {
               : '—'
           }
           subtitle={
-            cost && cost.unpriced.length > 0
-              ? `${cost.unpriced.length} 个模型未配置价格`
-              : cost && cost.byModel.length === 0
+            cost
+              ? cost.byModel.length === 0 && cost.unpriced.length === 0
                 ? '未配置模型价格'
-                : undefined
+                : [
+                    '不含一对一密钥流量',
+                    cost.unpriced.length > 0 ? `${cost.unpriced.length} 个模型未配置价格` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+              : undefined
           }
           icon={<Coins className="h-6 w-6" />}
         />
@@ -591,10 +598,13 @@ function ReportsPageContent() {
               ) : (
                 <TrendChart points={trends} granularity={granularity} />
               )}
-              {/* 预估费用趋势(分币种,仅已配置价格的模型) */}
+              {/* 预估费用趋势(分币种,仅已配置价格的模型;一对一密钥流量不计入) */}
               {cost && cost.trends.length > 0 && (
                 <div className="mt-6">
-                  <h4 className="text-sm font-medium text-muted-foreground mb-2">预估费用趋势</h4>
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-sm font-medium text-muted-foreground">预估费用趋势</h4>
+                    <span className="text-xs text-muted-foreground">不含一对一密钥流量</span>
+                  </div>
                   <CostTrendChart points={cost.trends} granularity={granularity} />
                 </div>
               )}
@@ -602,10 +612,14 @@ function ReportsPageContent() {
 
             <TabsContent value="model" className="mt-4">
               <DistributionCharts data={modelData} metricLabel="Tokens" emptyHint="当前筛选下暂无模型数据" />
-              {/* 模型费用明细:原币金额 + 用量构成。未计价模型不在表里,在下方提示。 */}
+              {/* 模型费用明细:原币金额 + 用量构成。未计价模型不在表里,在下方提示;
+                  一对一密钥原样透传不走虚拟模型,恒不参与计价(标题旁常驻提示)。 */}
               {cost && cost.byModel.length > 0 && (
                 <div className="mt-6">
-                  <h4 className="text-sm font-medium text-muted-foreground mb-2">模型费用明细</h4>
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-sm font-medium text-muted-foreground">模型费用明细</h4>
+                    <span className="text-xs text-muted-foreground">按虚拟模型价格估算 · 不含一对一密钥流量</span>
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
