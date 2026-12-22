@@ -9,12 +9,34 @@ import {
   getDayStart,
   getMonthStart,
   getPrevMonthStart,
+  getDayReset,
+  getMonthReset,
+  diagnoseQuotaWindows,
   type QuotaTargetType,
+  type QuotaWindowDiagnosis,
 } from '../../services/quota.js';
 import { parseModelPolicy } from '../../services/model-policy.js';
 import { isScopedViewerRole, scopedViewerOwnsKey, userInGroups } from '../../middleware/admin-auth.js';
 
 export const adminQuotas = new Hono();
+
+// ── 超限窗口文案（restore 409 与 GET exceededWindows 共用）───────────────────
+
+const WINDOW_LABEL: Record<QuotaWindowDiagnosis['window'], string> = {
+  daily: '日配额',
+  monthly: '月配额',
+};
+
+function formatBeijing(iso: string): string {
+  // resetsAt 是 UTC ISO——先位移 +8 再截串，显示的才是北京壁钟时刻
+  // （直接截 UTC 串会把恢复时间标错 8 小时）。中国无夏令时，固定位移安全。
+  const bj = new Date(new Date(iso).getTime() + 8 * 60 * 60 * 1000).toISOString();
+  return `${bj.slice(0, 10)} ${bj.slice(11, 16)}（北京）`;
+}
+
+function describeWindow(w: QuotaWindowDiagnosis): string {
+  return `${WINDOW_LABEL[w.window]} ${w.used.toLocaleString()} / ${w.limit.toLocaleString()}（将于 ${formatBeijing(w.resetsAt)} 自动恢复）`;
+}
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -65,6 +87,20 @@ adminQuotas.post('/:type/:id/restore', async (c) => {
       error: 'not_quota_exceeded',
       currentStatus: target.status,
     }, 400);
+  }
+
+  // 解封前诊断（2026-12）：某窗口（日/月）当前仍超限时，解封注定无效——
+  // 下一个请求的响应后检查会立即再次禁用（张永清案例「解了又封」循环）。
+  // 拒绝并给出完整诊断：哪个窗口、用量/限额、自动恢复时刻、下一步指引。
+  // 管理员先调高限额（消除超限窗口）再解封即可生效。诊断与 checkQuota/
+  // tryRestoreQuota 同口径（DB 准确值、used >= limit），不会被 5s 预检缓存误导。
+  const exceeded = await diagnoseQuotaWindows({ type: resolved.type, id });
+  if (exceeded.length > 0) {
+    return c.json({
+      error: `仍有配额窗口超限，解封后会被立即再次禁用：${exceeded.map(describeWindow).join('；')}。请先在配额设置中调高限额再解封，或等待自然恢复`,
+      code: 'quota_still_exceeded',
+      windows: exceeded,
+    }, 409);
   }
 
   await db
@@ -173,6 +209,26 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
     monthUsage.percentage = Math.round((monthlyUsed / limit.monthlyTokens) * 100);
   }
 
+  // 超限窗口诊断（与 diagnoseQuotaWindows 同口径，但就地组装——dailyUsed/
+  // monthlyUsed 本 handler 已查出，不重复查询）。空数组 = 无超限窗口。
+  const exceededWindows: QuotaWindowDiagnosis[] = [];
+  if (limit?.dailyTokens != null && dailyUsed >= limit.dailyTokens) {
+    exceededWindows.push({
+      window: 'daily',
+      used: dailyUsed,
+      limit: limit.dailyTokens,
+      resetsAt: getDayReset().toISOString(),
+    });
+  }
+  if (limit?.monthlyTokens != null && monthlyUsed >= limit.monthlyTokens) {
+    exceededWindows.push({
+      window: 'monthly',
+      used: monthlyUsed,
+      limit: limit.monthlyTokens,
+      resetsAt: getMonthReset().toISOString(),
+    });
+  }
+
   // API keys additionally expose their per-model policy + per-model usage —
   // the data behind the admin "模型限制" dialog. Models listed = every model
   // with a configured limit ∪ every model the key actually used this month.
@@ -213,6 +269,7 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
       month: monthUsage,
       lastMonth: { tokens: lastMonthUsed },
     },
+    exceededWindows,
     ...(resolved.type === 'api_key' ? { modelPolicy, models: modelUsage } : {}),
   });
 });

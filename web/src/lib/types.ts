@@ -238,7 +238,6 @@ export interface App {
   id: number;
   name: string;
   description: string | null;
-  ownerId: number | null;
   status: 'active' | 'disabled' | 'quota_exceeded';
   createdAt: string;
   updatedAt: string;
@@ -289,6 +288,8 @@ export interface VirtualModel {
   provider: string;
   realModel: string;
   fallbacks: string[] | null;
+  /** 计费价格配置,null=未配置(报表不计费)。 */
+  pricing: ModelPricing | null;
   isActive: boolean;
   createdAt: string;
 }
@@ -565,6 +566,14 @@ export interface SystemInfo {
 
 // ── Quota ─────────────────────────────────────────────────────────────────
 
+export interface QuotaWindowDiagnosis {
+  window: 'daily' | 'monthly';
+  used: number;
+  limit: number;
+  /** 该窗口自动恢复时刻（北京窗口边界），UTC ISO 串。 */
+  resetsAt: string;
+}
+
 export interface QuotaStatus {
   type: string;
   id: number;
@@ -575,6 +584,8 @@ export interface QuotaStatus {
     month: { tokens: number; percentage?: number };
     lastMonth: { tokens: number };
   };
+  /** 仍超限的配额窗口（空数组 = 无超限；诊断口径与后端恢复检查一致）。 */
+  exceededWindows?: QuotaWindowDiagnosis[];
   // Only present for api_keys: the parsed model policy and per-model usage
   // (models with a configured limit ∪ models used this month).
   modelPolicy?: ModelPolicy | null;
@@ -636,6 +647,58 @@ export interface ReportStatusItem {
   statusClass: number | null;
   totalRequests: number;
   totalTokens: number;
+}
+
+// ── 模型价格与报表费用估算 ─────────────────────────────────────────────────
+// 镜像后端 src/services/model-pricing.ts 的 virtual_models.pricing JSON。
+
+export type PricingMode = 'token' | 'per_image';
+export type PricingCurrency = 'CNY' | 'USD';
+
+export interface ModelPricing {
+  mode: PricingMode;
+  currency: PricingCurrency;
+  /** token 模式:每 1M 输入 token 单价(embedding 只填这项)。 */
+  input: number;
+  /** token 模式:每 1M 输出 token 单价。 */
+  output: number;
+  /** token 模式:每 1M 缓存 token 单价(乘缓存读+写合计)。 */
+  cache: number;
+  /** per_image 模式:每张图片单价。 */
+  perImage: number;
+}
+
+export interface ReportCostModelItem {
+  model: string | null;
+  currency: PricingCurrency;
+  /** 原币金额。 */
+  cost: number;
+  totalRequests: number;
+  totalImages: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalCacheReadTokens: number;
+  totalCacheCreationTokens: number;
+}
+
+export interface ReportCostUnpricedItem {
+  model: string | null;
+  totalRequests: number;
+  totalTokens: number;
+}
+
+export interface ReportCostTrendPoint {
+  timeBucket: string;
+  cny: number;
+  usd: number;
+}
+
+export interface ReportCostData {
+  /** 分币种小计(原币,不折算)。 */
+  totals: { CNY: number; USD: number };
+  byModel: ReportCostModelItem[];
+  unpriced: ReportCostUnpricedItem[];
+  trends: ReportCostTrendPoint[];
 }
 
 /**

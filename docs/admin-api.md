@@ -133,12 +133,12 @@ id 非数字 400；不存在 404。响应 `data` = 用户对象 + `usage`（**�
 
 ### 3.3 apps — 应用管理
 
-**应用对象**：`{ id, name（可重名）, description, ownerId: number|null, status: 'active'|'disabled'|'quota_exceeded', createdAt, updatedAt }`
+**应用对象**：`{ id, name（可重名）, description, status: 'active'|'disabled'|'quota_exceeded', createdAt, updatedAt }`
 
 | 方法与路径 | 参数 | 说明 |
 |---|---|---|
 | GET /admin/apps | `?page&pageSize&search（name 或 description 模糊）` | 分页 |
-| POST /admin/apps | `{ name（必填，不 trim）, description?, ownerId? }` | 201 |
+| POST /admin/apps | `{ name（必填，不 trim）, description? }` | 201 |
 | GET /admin/apps/:id | - | 详情含 `users[]`（app_users 全行：externalUid/displayName）、`features[]`、`usage`（⚠ 字符串数字） |
 | PATCH /admin/apps/:id | `{ name?, description?（null=清空）, status? }` | |
 | DELETE /admin/apps/:id | - | 须先禁用，否则 400 |

@@ -36,14 +36,36 @@ vi.mock('../src/db/index.js', () => ({
   getDb: () => mockDb,
 }));
 
+// /cost 走 parseModelPricing 的 fail-open warn — createLogger 需 loadConfig()
+// (测试不跑),mock 掉(model-policy.test.ts 同款)。
+vi.mock('../src/utils/logger.js', () => ({
+  createLogger: vi.fn(() => ({
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+    child: vi.fn(),
+  })),
+  getLogger: vi.fn(() => ({
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+    child: vi.fn(),
+  })),
+}));
+
 import {
   getReportOverview,
   getReportTrends,
   getReportByModel,
   getReportByProvider,
   getReportByStatus,
+  getReportCostByModel,
+  getReportCostTrendRows,
 } from '../src/db/repositories/reports.js';
 import { adminReports } from '../src/routes/admin/reports.js';
+import { apiKeys as apiKeysTable } from '../src/db/schema.js';
 
 /** Wire one select to return finalResult and hand back the chain for assertions. */
 function setupSelect(finalResult: unknown) {
@@ -349,5 +371,146 @@ describe('reports routes', () => {
     await adminReports.request('/by-status?statusCode=500');
 
     expect(chain.where.mock.calls[0][0]).toBeDefined();
+  });
+});
+
+// ── Cost estimation(价格 × 用量)──────────────────────────────────────
+
+describe('getReportCostByModel', () => {
+  it('group by model,张数列映射,token 列 NULL 归 0,LIMIT 50', async () => {
+    const chain = setupSelect([
+      { model: 'gpt-4o', totalRequests: '3', totalImages: '7', totalPromptTokens: '100', totalCompletionTokens: '50', totalCacheReadTokens: null, totalCacheCreationTokens: null },
+      { model: null, totalRequests: '1', totalImages: '1', totalPromptTokens: null, totalCompletionTokens: null, totalCacheReadTokens: null, totalCacheCreationTokens: null },
+    ]);
+
+    const result = await getReportCostByModel({});
+
+    expect(result).toEqual([
+      { model: 'gpt-4o', totalRequests: 3, totalImages: 7, totalPromptTokens: 100, totalCompletionTokens: 50, totalCacheReadTokens: 0, totalCacheCreationTokens: 0 },
+      { model: null, totalRequests: 1, totalImages: 1, totalPromptTokens: 0, totalCompletionTokens: 0, totalCacheReadTokens: 0, totalCacheCreationTokens: 0 },
+    ]);
+    expect(chain.groupBy).toHaveBeenCalled();
+    expect(chain.limit).toHaveBeenCalledWith(50);
+  });
+
+  it('LEFT JOIN api_keys 且 WHERE 恒含 dedicated 排除条件(即使无过滤)', async () => {
+    // 一对一密钥透传流量不参与计价:body.model 与虚拟模型同名也不能套价。
+    // 排除条件进 WHERE(无其它过滤时也是唯一条件),JOIN 用 LEFT——密钥被
+    // 物理删除的悬空 api_key_id 行保留计价。
+    const chain = setupSelect([]);
+
+    await getReportCostByModel({});
+
+    expect(chain.leftJoin).toHaveBeenCalledTimes(1);
+    expect((chain.leftJoin.mock.calls[0] as unknown[])[0]).toBe(apiKeysTable);
+    expect(chain.where).toHaveBeenCalledTimes(1);
+    expect(chain.where.mock.calls[0][0]).toBeDefined();
+  });
+
+  it('hideArchived 过滤走双分支 leftJoin(api_keys + request_details)', async () => {
+    const chain = setupSelect([]);
+
+    await getReportCostByModel({ hideArchived: true });
+
+    expect(chain.leftJoin).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('getReportCostTrendRows', () => {
+  it('group by (time_bucket, model),LIMIT 100000', async () => {
+    const chain = setupSelect([
+      { timeBucket: '2026-01-01', model: 'gpt-4o', totalRequests: '1', totalImages: '0', totalPromptTokens: '10', totalCompletionTokens: '5', totalCacheReadTokens: null, totalCacheCreationTokens: null },
+      { timeBucket: '2026-01-02', model: null, totalRequests: '1', totalImages: '2', totalPromptTokens: '0', totalCompletionTokens: '0', totalCacheReadTokens: null, totalCacheCreationTokens: null },
+    ]);
+
+    const result = await getReportCostTrendRows({ granularity: 'day' });
+
+    expect(result).toEqual([
+      { timeBucket: '2026-01-01', model: 'gpt-4o', totalRequests: 1, totalImages: 0, totalPromptTokens: 10, totalCompletionTokens: 5, totalCacheReadTokens: 0, totalCacheCreationTokens: 0 },
+      { timeBucket: '2026-01-02', model: null, totalRequests: 1, totalImages: 2, totalPromptTokens: 0, totalCompletionTokens: 0, totalCacheReadTokens: 0, totalCacheCreationTokens: 0 },
+    ]);
+    // (bucket, model) 双键分组
+    expect(chain.groupBy.mock.calls[0]).toHaveLength(2);
+    expect(chain.limit).toHaveBeenCalledWith(100_000);
+  });
+
+  it('同样 LEFT JOIN api_keys 排除 dedicated 流量', async () => {
+    const chain = setupSelect([]);
+
+    await getReportCostTrendRows({ granularity: 'day' });
+
+    expect(chain.leftJoin).toHaveBeenCalledTimes(1);
+    expect((chain.leftJoin.mock.calls[0] as unknown[])[0]).toBe(apiKeysTable);
+    expect(chain.where.mock.calls[0][0]).toBeDefined();
+  });
+});
+
+describe('GET /cost', () => {
+  // 三个 select 按 Promise.all 顺序:价目表(loadModelPricingMap)→ byModel → trends。
+  const costRow = {
+    totalRequests: '3', totalImages: '0', totalPromptTokens: '2000000',
+    totalCompletionTokens: '1000000', totalCacheReadTokens: '500000',
+    totalCacheCreationTokens: null,
+  };
+
+  function setupCost() {
+    setupSelect([
+      { modelId: 'gpt-4o', pricing: { mode: 'token', currency: 'USD', input: 2.5, output: 10, cache: 1 } },
+      { modelId: 'qwen-image', pricing: { mode: 'per_image', currency: 'CNY', perImage: 0.2 } },
+      { modelId: 'broken', pricing: 'not-json-shape' },
+    ]);
+    setupSelect([
+      { model: 'gpt-4o', ...costRow },
+      { model: 'qwen-image', totalRequests: '4', totalImages: '10', totalPromptTokens: '0', totalCompletionTokens: '0', totalCacheReadTokens: null, totalCacheCreationTokens: null },
+      { model: 'mystery', totalRequests: '2', totalImages: '2', totalPromptTokens: '100', totalCompletionTokens: '0', totalCacheReadTokens: null, totalCacheCreationTokens: null },
+    ]);
+    setupSelect([
+      { timeBucket: '2026-01-01', model: 'gpt-4o', ...costRow },
+      { timeBucket: '2026-01-01', model: 'qwen-image', totalRequests: '4', totalImages: '10', totalPromptTokens: '0', totalCompletionTokens: '0', totalCacheReadTokens: null, totalCacheCreationTokens: null },
+      { timeBucket: '2026-01-01', model: 'mystery', totalRequests: '2', totalImages: '2', totalPromptTokens: '100', totalCompletionTokens: '0', totalCacheReadTokens: null, totalCacheCreationTokens: null },
+    ]);
+  }
+
+  it('token 模型按四列计价、per_image 按张计价、未配置模型进 unpriced', async () => {
+    setupCost();
+
+    const res = await adminReports.request('/cost?granularity=day');
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    // gpt-4o: 2×2.5 + 1×10 + 0.5×1 = 15.5 USD;qwen-image: 10×0.2 = 2 CNY
+    expect(body.data.totals).toEqual({ CNY: 2, USD: 15.5 });
+    expect(body.data.byModel).toHaveLength(2);
+    expect(body.data.byModel[0]).toMatchObject({ model: 'gpt-4o', currency: 'USD', cost: 15.5 });
+    expect(body.data.byModel[1]).toMatchObject({ model: 'qwen-image', currency: 'CNY', cost: 2 });
+    expect(body.data.unpriced).toEqual([
+      { model: 'mystery', totalRequests: 2, totalTokens: 100 },
+    ]);
+    // 趋势按桶聚合,未计价模型不计入
+    expect(body.data.trends).toEqual([{ timeBucket: '2026-01-01', cny: 2, usd: 15.5 }]);
+  });
+
+  it('畸形价格行 fail-open(不计价、不炸)', async () => {
+    setupCost();
+    // 复用上面 setup:mystery 未配置、broken 价格畸形——若 fail-open 失效会抛错。
+    const res = await adminReports.request('/cost');
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.byModel.every((m: { model: string }) => m.model !== 'broken')).toBe(true);
+  });
+
+  it('POST /cost 双方法可用(WAF 友好,同其余报表端点)', async () => {
+    setupCost();
+
+    const res = await adminReports.request('/cost', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ granularity: 'day' }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.totals).toEqual({ CNY: 2, USD: 15.5 });
   });
 });

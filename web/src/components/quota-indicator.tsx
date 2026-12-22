@@ -62,10 +62,10 @@ export function QuotaIndicator({ type, id }: QuotaIndicatorProps) {
 }
 
 /**
- * 侧栏用户区专用的今日配额整宽进度条（密钥登录 user 查自己的 users 配额，
+ * 侧栏用户区专用的日/月配额整宽进度条（密钥登录 user 查自己的 users 配额，
  * 点击外层区域弹出完整配额对话框由调用方处理）。与 QuotaIndicator 同数据源
- * 同配色口径（≥100 红 / ≥80 黄 / 其余绿），轨道底色适配深色侧栏。
- * 未配日限额时只显示今日用量文字、不渲染进度条（月限额在对话框里看）。
+ * 同配色口径（≥100 红 / ≥80 黄 / 其余绿；窗口超限亦红），轨道底色适配深色
+ * 侧栏。日/月各一行：配了对应限额才渲染进度条与百分比，未配只显示用量文字。
  */
 export function QuotaProgressBar({ type, id }: QuotaIndicatorProps) {
   const [quota, setQuota] = useState<QuotaStatus | null>(null);
@@ -82,18 +82,56 @@ export function QuotaProgressBar({ type, id }: QuotaIndicatorProps) {
   }
 
   const dailyTokens = Number(quota.usage.today.tokens);
-  const dailyLimit = quota.limits.dailyTokens;
+  const monthlyTokens = Number(quota.usage.month.tokens);
+  const dailyOver = quota.exceededWindows?.some((w) => w.window === 'daily') ?? false;
+  const monthlyOver = quota.exceededWindows?.some((w) => w.window === 'monthly') ?? false;
 
-  if (dailyLimit == null) {
-    return (
-      <p className="text-[11px] text-gray-500">
-        今日 {formatTokens(dailyTokens)} tokens
-      </p>
-    );
+  return (
+    <div className="space-y-1.5">
+      <QuotaBarRow
+        label="今日配额"
+        used={dailyTokens}
+        limit={quota.limits.dailyTokens}
+        percentage={quota.usage.today.percentage}
+        over={dailyOver}
+        fallbackText={`今日 ${formatTokens(dailyTokens)} tokens`}
+      />
+      <QuotaBarRow
+        label="本月配额"
+        used={monthlyTokens}
+        limit={quota.limits.monthlyTokens}
+        percentage={quota.usage.month.percentage}
+        over={monthlyOver}
+        fallbackText={`本月 ${formatTokens(monthlyTokens)} tokens`}
+      />
+    </div>
+  );
+}
+
+/** 一行配额：有限额时整宽轨道 + 「标签 N% · used/limit」文字；无限额时纯用量文字。 */
+function QuotaBarRow({
+  label,
+  used,
+  limit,
+  percentage,
+  over,
+  fallbackText,
+}: {
+  label: string;
+  used: number;
+  limit: number | null;
+  percentage?: number;
+  /** 该窗口当前超限（exceededWindows 命中）→ 进度与文字标红。 */
+  over?: boolean;
+  fallbackText: string;
+}) {
+  if (limit == null) {
+    return <p className="text-[11px] text-gray-500">{fallbackText}</p>;
   }
 
-  const pct = quota.usage.today.percentage ?? Math.round((dailyTokens / Number(dailyLimit)) * 100);
-  const color = pct >= 100 ? 'bg-red-500' : pct >= 80 ? 'bg-yellow-500' : 'bg-green-500';
+  const pct = percentage ?? Math.round((used / limit) * 100);
+  const color = over || pct >= 100 ? 'bg-red-500' : pct >= 80 ? 'bg-yellow-500' : 'bg-green-500';
+  const textClass = over || pct >= 100 ? 'text-red-400' : 'text-gray-500';
 
   return (
     <div className="space-y-1">
@@ -103,8 +141,9 @@ export function QuotaProgressBar({ type, id }: QuotaIndicatorProps) {
           style={{ width: `${Math.min(pct, 100)}%` }}
         />
       </div>
-      <p className="text-[11px] text-gray-500">
-        今日配额 {pct.toFixed(0)}% · {formatTokens(dailyTokens)}/{formatTokens(Number(dailyLimit))} tokens
+      <p className={`text-[11px] whitespace-nowrap ${textClass}`}>
+        {label} {pct.toFixed(0)}% · {formatTokens(used)}/{formatTokens(limit)} tokens
+        {over ? '（已超限）' : ''}
       </p>
     </div>
   );

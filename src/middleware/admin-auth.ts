@@ -100,6 +100,7 @@ const QUERY_POST_ENDPOINTS: ReadonlySet<string> = new Set([
   '/admin/reports/by-model',
   '/admin/reports/by-provider',
   '/admin/reports/by-status',
+  '/admin/reports/cost',
   '/admin/logs',
 ]);
 

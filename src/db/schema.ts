@@ -55,7 +55,6 @@ export const apps = mysqlTable('apps', {
   id: bigint('id', { mode: 'number', unsigned: true }).primaryKey().autoincrement(),
   name: varchar('name', { length: 100 }).notNull(),
   description: text('description'),
-  ownerId: bigint('owner_id', { mode: 'number', unsigned: true }),
   status: mysqlEnum('status', ['active', 'disabled', 'quota_exceeded']).notNull().default('active'),
   createdAt: datetime('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: datetime('updated_at').notNull().default(sql`CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`),
@@ -162,6 +161,10 @@ export const virtualModels = mysqlTable('virtual_models', {
   provider: varchar('provider', { length: 50 }).notNull(),
   realModel: varchar('real_model', { length: 100 }).notNull(),
   fallbacks: json('fallbacks'),
+  // 可选计费价格（NULL=未配置、报表不计费）。结构见 src/services/model-pricing.ts：
+  // { mode:'token', currency, input/output/cache 每 1M tokens 单价 }
+  // { mode:'per_image', currency, perImage 每张单价 }
+  pricing: json('pricing'),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: datetime('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
 });
@@ -252,6 +255,9 @@ export const usageRecords = mysqlTable(
     // total_tokens = prompt + completion + cacheRead + cacheCreation across providers.
     cacheReadTokens: bigint('cache_read_tokens', { mode: 'number', unsigned: true }).notNull().default(0),
     cacheCreationTokens: bigint('cache_creation_tokens', { mode: 'number', unsigned: true }).notNull().default(0),
+    // 生图模型按张计费的张数（桶内累计；images 路由记请求的 n，默认 1）。
+    // 非图片路径不记（0），报表费用估算只对 per_image 定价模型消费。
+    imageCount: int('image_count').notNull().default(0),
     requestCount: int('request_count').notNull().default(0),
     errorCount: int('error_count').notNull().default(0),
     // Reserved but unused: the gateway does not compute fees, so this stays 0.
@@ -318,6 +324,9 @@ export const requestLogs = mysqlTable(
     // Anthropic prompt-cache breakdown per request (null when not reported).
     cacheReadTokens: int('cache_read_tokens'),
     cacheCreationTokens: int('cache_creation_tokens'),
+    // 生图请求的张数（请求的 n，默认 1）。NULL = 历史行/非图片请求——
+    // 报表按张计费时 NULL 回退按 1 张估（该列只对 per_image 定价模型消费）。
+    imageCount: int('image_count'),
     isStream: boolean('is_stream').notNull().default(false),
     errorMessage: text('error_message'),
     createdAt: datetime('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),

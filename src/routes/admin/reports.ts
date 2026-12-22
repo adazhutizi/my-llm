@@ -5,8 +5,11 @@ import {
   getReportByModel,
   getReportByProvider,
   getReportByStatus,
+  getReportCostByModel,
+  getReportCostTrendRows,
 } from '../../db/repositories/reports.js';
 import type { ReportFilters } from '../../db/repositories/reports.js';
+import { computeModelCost, loadModelPricingMap } from '../../services/model-pricing.js';
 import { getUserIdByIdentifier } from '../../db/repositories/users.js';
 import { readFilterSource, type FilterSource } from '../../utils/filter-source.js';
 import type { AuthContext } from '../../middleware/auth.js';
@@ -121,4 +124,73 @@ dualMethod('/by-status', async (c) => {
   if (error) return c.json({ error }, 400);
   const data = await getReportByStatus(filters);
   return c.json({ data });
+});
+
+// GET/POST /admin/reports/cost - 预估费用（虚拟模型价格 × 用量）
+// 分币种小计、不折算（用户决策）：totals 给 CNY/USD 两个原币合计，模型
+// 明细只带原币金额；价格相乘在 JS 侧（价目表 virtual_models.pricing），
+// repo 只出分组用量。未配置价格的模型进 unpriced 提示，不进总额。
+dualMethod('/cost', async (c) => {
+  const { filters, q, error } = await scopedReportFilters(c);
+  if (error) return c.json({ error }, 400);
+  const granularity = parseGranularity(q?.get('granularity'));
+
+  const [pricingMap, byModelRows, trendRows] = await Promise.all([
+    loadModelPricingMap(),
+    getReportCostByModel(filters),
+    getReportCostTrendRows({ ...filters, granularity }),
+  ]);
+
+  const totals: { CNY: number; USD: number } = { CNY: 0, USD: 0 };
+  const byModel: Array<Record<string, unknown>> = [];
+  const unpriced: Array<Record<string, unknown>> = [];
+
+  for (const row of byModelRows) {
+    const pricing = row.model ? pricingMap.get(row.model) ?? null : null;
+    if (!pricing) {
+      unpriced.push({
+        model: row.model,
+        totalRequests: row.totalRequests,
+        totalTokens:
+          row.totalPromptTokens + row.totalCompletionTokens +
+          row.totalCacheReadTokens + row.totalCacheCreationTokens,
+      });
+      continue;
+    }
+    const cost = computeModelCost(pricing, {
+      promptTokens: row.totalPromptTokens,
+      completionTokens: row.totalCompletionTokens,
+      cacheReadTokens: row.totalCacheReadTokens,
+      cacheCreationTokens: row.totalCacheCreationTokens,
+      imageCount: row.totalImages,
+    });
+    totals[pricing.currency] += cost;
+    byModel.push({ ...row, currency: pricing.currency, cost });
+  }
+
+  // 趋势：价格化 (桶,模型) 行后按桶聚合成每桶 {cny, usd}。Map 保持插入序，
+  // 行按 timeBucket 排序所以桶序有序；未计价模型的行不进趋势（与总额口径一致）。
+  const trendMap = new Map<string, { cny: number; usd: number }>();
+  for (const row of trendRows) {
+    const pricing = row.model ? pricingMap.get(row.model) ?? null : null;
+    if (!pricing) continue;
+    const cost = computeModelCost(pricing, {
+      promptTokens: row.totalPromptTokens,
+      completionTokens: row.totalCompletionTokens,
+      cacheReadTokens: row.totalCacheReadTokens,
+      cacheCreationTokens: row.totalCacheCreationTokens,
+      imageCount: row.totalImages,
+    });
+    const bucket = trendMap.get(row.timeBucket) ?? { cny: 0, usd: 0 };
+    if (pricing.currency === 'CNY') bucket.cny += cost;
+    else bucket.usd += cost;
+    trendMap.set(row.timeBucket, bucket);
+  }
+  const trends = Array.from(trendMap.entries(), ([timeBucket, v]) => ({
+    timeBucket,
+    cny: v.cny,
+    usd: v.usd,
+  }));
+
+  return c.json({ data: { totals, byModel, unpriced, trends } });
 });

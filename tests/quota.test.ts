@@ -3,6 +3,8 @@ import {
   getDayStart,
   getMonthStart,
   getPrevMonthStart,
+  getDayReset,
+  getMonthReset,
   extractMaxTokens,
   buildQuotaChecks,
   quotaTargetColumn,
@@ -10,6 +12,7 @@ import {
   sumTokensUsed,
   getUsageByModelForKey,
   getRateLimitConfig,
+  diagnoseQuotaWindows,
 } from '../src/services/quota.js';
 import type { AuthContext } from '../src/middleware/auth.js';
 
@@ -111,6 +114,65 @@ describe('getPrevMonthStart', () => {
     vi.setSystemTime(new Date('2026-01-15T10:00:00Z'));
     const result = getPrevMonthStart();
     expect(result.toISOString()).toBe('2025-11-30T16:00:00.000Z');
+  });
+});
+
+describe('getDayReset / getMonthReset', () => {
+  it('day reset = next Beijing midnight (day start + 24h)', () => {
+    // 2026-05-31 16:30 UTC = 2026-06-01 00:30 Beijing → 日窗于 2026-06-02 00:00 北京恢复
+    vi.setSystemTime(new Date('2026-05-31T16:30:00Z'));
+    expect(getDayReset().toISOString()).toBe('2026-06-01T16:00:00.000Z');
+  });
+
+  it('month reset = 1st of next Beijing month, rolling the year in December', () => {
+    // 2026-12-22 07:30 UTC = 2026-12-22 15:30 Beijing → 月窗于 2027-01-01 00:00 北京恢复
+    vi.setSystemTime(new Date('2026-12-22T07:30:00Z'));
+    expect(getMonthReset().toISOString()).toBe('2026-12-31T16:00:00.000Z');
+  });
+});
+
+describe('diagnoseQuotaWindows', () => {
+  beforeEach(() => {
+    // getRateLimitConfig miss → 查 db.__limitRows;sumTokensUsed → thenable 42
+    cfgCache.get.mockResolvedValue(undefined);
+    mockDb.__limitRows = [];
+  });
+
+  it('no rate_limits row → empty (nothing exceeds)', async () => {
+    mockDb.__limitRows = [];
+    expect(await diagnoseQuotaWindows({ type: 'user', id: 1 })).toEqual([]);
+  });
+
+  it('lists only windows currently over, carrying used/limit/reset time', async () => {
+    mockDb.__limitRows = [{
+      id: 1, targetType: 'user', targetId: 1, rpm: 60, qps: 10,
+      dailyTokens: null, monthlyTokens: 1000,
+    }];
+    // sumTokensUsed 经 mock thenable 恒返 42 → 仅月窗配置、42 < 1000 未超
+    expect(await diagnoseQuotaWindows({ type: 'user', id: 1 })).toEqual([]);
+  });
+
+  it('monthly over → one diagnosis with resetsAt = getMonthReset()', async () => {
+    mockDb.__limitRows = [{
+      id: 1, targetType: 'user', targetId: 1, rpm: 60, qps: 10,
+      dailyTokens: null, monthlyTokens: 30,
+    }];
+    // sumTokensUsed 返 42 ≥ 30 → 月窗超限
+    const result = await diagnoseQuotaWindows({ type: 'user', id: 1 });
+    expect(result).toEqual([
+      { window: 'monthly', used: 42, limit: 30, resetsAt: getMonthReset().toISOString() },
+    ]);
+  });
+
+  it('both windows configured and over → two diagnoses in daily→monthly order', async () => {
+    mockDb.__limitRows = [{
+      id: 1, targetType: 'user', targetId: 1, rpm: 60, qps: 10,
+      dailyTokens: 40, monthlyTokens: 30,
+    }];
+    const result = await diagnoseQuotaWindows({ type: 'user', id: 1 });
+    expect(result.map((w) => w.window)).toEqual(['daily', 'monthly']);
+    expect(result[0].resetsAt).toBe(getDayReset().toISOString());
+    expect(result[1].resetsAt).toBe(getMonthReset().toISOString());
   });
 });
 

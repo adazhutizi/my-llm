@@ -27,7 +27,7 @@ const mockedUpdateAppUser = vi.mocked(updateAppUser);
 const mockedListAppUsers = vi.mocked(listAppUsers);
 const mockedGetAppById = vi.mocked(getAppById);
 
-const appRow = { id: 1, name: 'App1', description: null, ownerId: null, status: 'active' };
+const appRow = { id: 1, name: 'App1', description: null, status: 'active' };
 
 describe('PATCH /admin/apps/:id/users/:uid', () => {
   let app: Hono;

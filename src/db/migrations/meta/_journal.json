@@ -155,6 +155,20 @@
       "when": 1797554558739,
       "tag": "0021_harsh_rictor",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "5",
+      "when": 1797925141578,
+      "tag": "0022_abandoned_tarot",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "5",
+      "when": 1797928017376,
+      "tag": "0023_flippant_darwin",
+      "breakpoints": true
     }
   ]
 }

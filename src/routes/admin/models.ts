@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { getDb } from '../../db/index.js';
 import { virtualModels } from '../../db/schema.js';
 import { eq, sql, count } from 'drizzle-orm';
+import { validatePricingInput } from '../../services/model-pricing.js';
 
 export const adminModels = new Hono();
 
@@ -35,6 +36,15 @@ adminModels.post('/', async (c) => {
     return c.json({ error: 'modelId, displayName, provider, and realModel are required' }, 400);
   }
 
+  // 价格可选：未传 = 不配置；传 null = 显式清除（创建侧等价不配置）。
+  // 写入严格校验（畸形 400），读取侧 fail-open 见 services/model-pricing.ts。
+  let pricingValue: unknown = null;
+  if (body.pricing !== undefined) {
+    const pricing = validatePricingInput(body.pricing);
+    if (!pricing.ok) return c.json({ error: pricing.error }, 400);
+    pricingValue = pricing.value;
+  }
+
   const db = getDb();
 
   await db.insert(virtualModels).values({
@@ -43,6 +53,7 @@ adminModels.post('/', async (c) => {
     provider,
     realModel,
     fallbacks: (body.fallbacks as unknown[]) ?? null,
+    pricing: pricingValue,
     isActive: (body.isActive as boolean) ?? true,
   });
 
@@ -88,6 +99,12 @@ adminModels.patch('/:id', async (c) => {
   if (body.realModel !== undefined) setFields.realModel = body.realModel;
   if (body.fallbacks !== undefined) setFields.fallbacks = body.fallbacks;
   if (body.isActive !== undefined) setFields.isActive = body.isActive;
+  // 价格：未传不动；传对象 = 更新（严格校验）；传 null = 清除。
+  if (body.pricing !== undefined) {
+    const pricing = validatePricingInput(body.pricing);
+    if (!pricing.ok) return c.json({ error: pricing.error }, 400);
+    setFields.pricing = pricing.value;
+  }
 
   if (Object.keys(setFields).length > 0) {
     await db.update(virtualModels).set(setFields).where(eq(virtualModels.id, id));

@@ -21,6 +21,9 @@ export interface UsageData {
   // non-cached input; cache* hold the cache hit/write tokens.
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
+  // 生图请求的张数（images 路由记请求的 n，默认 1；按张计费消费）。
+  // 非图片路径不设 → 记 0。
+  imageCount?: number;
   isError: boolean;
 }
 
@@ -60,6 +63,7 @@ export async function trackUsage(
       completionTokens: usage.completionTokens,
       cacheReadTokens,
       cacheCreationTokens,
+      imageCount: usage.imageCount ?? 0,
       totalTokens: usage.promptTokens + usage.completionTokens + cacheReadTokens + cacheCreationTokens,
       requestCount: 1,
       errorCount: usage.isError ? 1 : 0,
@@ -70,6 +74,7 @@ export async function trackUsage(
         completionTokens: sql`completion_tokens + VALUES(completion_tokens)`,
         cacheReadTokens: sql`cache_read_tokens + VALUES(cache_read_tokens)`,
         cacheCreationTokens: sql`cache_creation_tokens + VALUES(cache_creation_tokens)`,
+        imageCount: sql`image_count + VALUES(image_count)`,
         totalTokens: sql`total_tokens + VALUES(total_tokens)`,
         requestCount: sql`request_count + 1`,
         errorCount: sql`error_count + VALUES(error_count)`,

@@ -1,6 +1,6 @@
 import { getDb } from '../index.js';
-import { requestLogs, requestDetails } from '../schema.js';
-import { eq, and, sql, type SQL } from 'drizzle-orm';
+import { requestLogs, requestDetails, apiKeys } from '../schema.js';
+import { eq, and, or, isNull, ne, sql, type SQL } from 'drizzle-orm';
 import {
   buildRequestLogConditions,
   logFilterNeedsDetails,
@@ -320,5 +320,137 @@ export async function getReportByStatus(filters: ReportFilters): Promise<ReportS
     statusClass: row.statusClass == null ? null : Number(row.statusClass),
     totalRequests: Number(row.totalRequests ?? 0),
     totalTokens: Number(row.totalTokens ?? 0),
+  }));
+}
+
+// ── Cost estimation (虚拟模型价格 × 用量，2026-12) ─────────────────────────
+//
+// 只做聚合（token 四列 + 张数 + 请求数，按模型 / 按 (桶,模型) 分组），价格
+// 相乘在路由层 JS 完成（价目表来自 virtual_models，见 services/model-pricing.ts
+// 的 computeModelCost）——价格是配置不是数据，不进 SQL。
+
+export interface ReportCostModelRow {
+  /** 虚拟模型 id（= 计费口径的 usage.model）。NULL → "未知"。 */
+  model: string | null;
+  totalRequests: number;
+  /** 生图张数。NULL 行（历史行/非图片请求）按 1 张回退——该列只对 per_image
+   *  定价模型消费：普通 chat 行虽回退成 1 也不读它；历史图片行 n 未记，按
+   *  请求次数（≈n=1）估是最优猜测。 */
+  totalImages: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalCacheReadTokens: number;
+  totalCacheCreationTokens: number;
+}
+
+const SUM_IMAGES = sql<number>`COALESCE(SUM(CASE WHEN ${requestLogs.imageCount} IS NULL THEN 1 ELSE ${requestLogs.imageCount} END), 0)`;
+
+// ── dedicated 密钥流量不参与计价 ─────────────────────────────────────────
+// 一对一密钥原样透传:不查 virtual_models、不走模型路由,其 request_logs.model
+// 只是客户端请求体里的字符串(dedicated-proxy 取 body.model,缺省字面量
+// 'dedicated')——与某虚拟模型同名时会被错套该模型的价格。计价查询一律
+// LEFT JOIN api_keys 排除 mode='dedicated' 的行(LEFT 而非 INNER:密钥被物理
+// 删除后 api_key_id 悬空,这些行保留计价不丢)。仅 cost 两函数收口——Token/
+// 请求统计照旧包含 dedicated 流量(报表一贯口径)。
+const DEDICATED_KEY_JOIN = eq(apiKeys.id, requestLogs.apiKeyId) as SQL;
+const NOT_DEDICATED = or(isNull(apiKeys.mode), ne(apiKeys.mode, 'dedicated')) as SQL;
+
+function costWhere(filters: ReportFilters): SQL {
+  const base = reportWhere(filters);
+  // and() 的返回类型保守地含 undefined(空参数),这里两参皆非空。
+  return base ? (and(base, NOT_DEDICATED) as SQL) : NOT_DEDICATED;
+}
+
+export async function getReportCostByModel(filters: ReportFilters): Promise<ReportCostModelRow[]> {
+  const db = getDb();
+  const where = costWhere(filters);
+  const selectShape = {
+    model: requestLogs.model,
+    totalRequests: sql<number>`COUNT(*)`,
+    totalImages: SUM_IMAGES,
+    totalPromptTokens: SUM_PROMPT,
+    totalCompletionTokens: SUM_COMPLETION,
+    totalCacheReadTokens: SUM_CACHE_READ,
+    totalCacheCreationTokens: SUM_CACHE_CREATE,
+  };
+  const rows = logFilterNeedsDetails(filters)
+    ? await db
+        .select(selectShape)
+        .from(requestLogs)
+        .leftJoin(apiKeys, DEDICATED_KEY_JOIN)
+        .leftJoin(requestDetails, eq(requestDetails.requestId, requestLogs.requestId))
+        .where(where)
+        .groupBy(requestLogs.model)
+        .orderBy(sql`${SUM_TOKENS} DESC`)
+        .limit(50)
+    : await db
+        .select(selectShape)
+        .from(requestLogs)
+        .leftJoin(apiKeys, DEDICATED_KEY_JOIN)
+        .where(where)
+        .groupBy(requestLogs.model)
+        .orderBy(sql`${SUM_TOKENS} DESC`)
+        .limit(50);
+  return rows.map((row) => ({
+    model: row.model ?? null,
+    totalRequests: Number(row.totalRequests ?? 0),
+    totalImages: Number(row.totalImages ?? 0),
+    totalPromptTokens: Number(row.totalPromptTokens ?? 0),
+    totalCompletionTokens: Number(row.totalCompletionTokens ?? 0),
+    totalCacheReadTokens: Number(row.totalCacheReadTokens ?? 0),
+    totalCacheCreationTokens: Number(row.totalCacheCreationTokens ?? 0),
+  }));
+}
+
+/** 按 (时间桶, 模型) 分组的原始行——路由层价格化后再按桶聚合。 */
+export interface ReportCostTrendRawRow extends ReportCostModelRow {
+  timeBucket: string;
+}
+
+export async function getReportCostTrendRows(
+  filters: ReportTrendFilters,
+): Promise<ReportCostTrendRawRow[]> {
+  const db = getDb();
+  const where = costWhere(filters);
+  const dateFormat = granularityDateFormat(filters.granularity ?? 'day');
+  // 同 getReportTrends：CONVERT_TZ 切北京再分桶，否则桶按 UTC 日界切错位。
+  const timeBucket = sql<string>`DATE_FORMAT(CONVERT_TZ(${requestLogs.createdAt}, '+00:00', '+08:00'), ${dateFormat})`.as('time_bucket');
+  const selectShape = {
+    timeBucket,
+    model: requestLogs.model,
+    totalRequests: sql<number>`COUNT(*)`,
+    totalImages: SUM_IMAGES,
+    totalPromptTokens: SUM_PROMPT,
+    totalCompletionTokens: SUM_COMPLETION,
+    totalCacheReadTokens: SUM_CACHE_READ,
+    totalCacheCreationTokens: SUM_CACHE_CREATE,
+  };
+  const rows = logFilterNeedsDetails(filters)
+    ? await db
+        .select(selectShape)
+        .from(requestLogs)
+        .leftJoin(apiKeys, DEDICATED_KEY_JOIN)
+        .leftJoin(requestDetails, eq(requestDetails.requestId, requestLogs.requestId))
+        .where(where)
+        .groupBy(timeBucket, requestLogs.model)
+        .orderBy(timeBucket)
+        .limit(100_000)
+    : await db
+        .select(selectShape)
+        .from(requestLogs)
+        .leftJoin(apiKeys, DEDICATED_KEY_JOIN)
+        .where(where)
+        .groupBy(timeBucket, requestLogs.model)
+        .orderBy(timeBucket)
+        .limit(100_000);
+  return rows.map((row) => ({
+    timeBucket: row.timeBucket,
+    model: row.model ?? null,
+    totalRequests: Number(row.totalRequests ?? 0),
+    totalImages: Number(row.totalImages ?? 0),
+    totalPromptTokens: Number(row.totalPromptTokens ?? 0),
+    totalCompletionTokens: Number(row.totalCompletionTokens ?? 0),
+    totalCacheReadTokens: Number(row.totalCacheReadTokens ?? 0),
+    totalCacheCreationTokens: Number(row.totalCacheCreationTokens ?? 0),
   }));
 }

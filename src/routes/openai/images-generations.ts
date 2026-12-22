@@ -102,12 +102,16 @@ imageGenerations.post('/', async (c) => {
       );
     }
 
-    // Images have no tokens — track request count only
+    // Images have no tokens — track request count + image count (the request's
+    // `n`, what per-image billing multiplies; API default is 1). Malformed /
+    // out-of-range values fall back to 1 rather than rejecting: upstream is the
+    // authority on bad input, we only need a sane billing proxy.
     c.set('usage', {
       model: modelId,
       provider: resolved.provider,
       promptTokens: 0,
       completionTokens: 0,
+      imageCount: Math.max(1, Math.floor(Number(requestBody.n) || 1)),
       isError: false,
     } satisfies UsageData);
 

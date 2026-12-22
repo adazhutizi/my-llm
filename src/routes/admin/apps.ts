@@ -46,9 +46,8 @@ adminApps.post('/', async (c) => {
   }
 
   const description = body.description as string | undefined;
-  const ownerId = body.ownerId as number | undefined;
 
-  const app = await createApp({ name, description, ownerId });
+  const app = await createApp({ name, description });
   return c.json({ data: app }, 201);
 });
 

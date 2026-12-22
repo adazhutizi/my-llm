@@ -57,6 +57,7 @@ interface CapturedUsage {
   provider?: string;
   promptTokens?: number;
   completionTokens?: number;
+  imageCount?: number;
   isError?: boolean;
 }
 
@@ -144,5 +145,51 @@ describe('embeddings + images upstream error logging', () => {
 
     expect(res.status).toBe(200);
     expect(captured[0]).toMatchObject({ promptTokens: 3, isError: false });
+  });
+});
+
+// ── 生图张数记账(按张计费的用量来源)─────────────────────────────────────
+
+describe('images generation imageCount tracking', () => {
+  function mockSuccess() {
+    mockedCreateProvider.mockReturnValue({
+      send: vi.fn(async () => ({
+        status: 200,
+        headers: {},
+        body: { data: [{ url: 'https://cdn.example.com/a.png' }] },
+      })),
+    } as never);
+  }
+
+  async function run(body: Record<string, unknown>) {
+    const captured: CapturedUsage[] = [];
+    const app = makeApp(captured);
+    const res = await app.request('/openai/v1/images/generations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect(res.status).toBe(200);
+    return captured[0];
+  }
+
+  it('defaults imageCount to 1 when n is absent (API default)', async () => {
+    mockSuccess();
+    const usage = await run({ model: 'dall-e-virt', prompt: 'a cat' });
+    expect(usage).toMatchObject({ imageCount: 1, isError: false });
+  });
+
+  it('records the requested n as imageCount', async () => {
+    mockSuccess();
+    const usage = await run({ model: 'dall-e-virt', prompt: 'a cat', n: 5 });
+    expect(usage?.imageCount).toBe(5);
+  });
+
+  it('falls back to 1 for malformed / non-positive n', async () => {
+    mockSuccess();
+    expect((await run({ model: 'dall-e-virt', prompt: 'x', n: 'abc' }))?.imageCount).toBe(1);
+    expect((await run({ model: 'dall-e-virt', prompt: 'x', n: 0 }))?.imageCount).toBe(1);
+    expect((await run({ model: 'dall-e-virt', prompt: 'x', n: -3 }))?.imageCount).toBe(1);
+    expect((await run({ model: 'dall-e-virt', prompt: 'x', n: 2.9 }))?.imageCount).toBe(2);
   });
 });

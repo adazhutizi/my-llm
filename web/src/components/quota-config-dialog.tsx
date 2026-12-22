@@ -14,8 +14,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Loader2 } from 'lucide-react';
 import { getEntityRateLimit, setEntityRateLimit, getQuotaStatus } from '@/lib/api';
-import { tokensToMillions, millionsToTokens } from '@/lib/utils';
-import type { QuotaStatus } from '@/lib/types';
+import { tokensToMillions, millionsToTokens, formatDateTime } from '@/lib/utils';
+import type { QuotaStatus, QuotaWindowDiagnosis } from '@/lib/types';
 
 interface QuotaConfigDialogProps {
   open: boolean;
@@ -98,6 +98,11 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnl
     return String(n);
   }
 
+  // 超限窗口恢复时刻（resetsAt 是 UTC ISO，formatDateTime 按北京时区显示）
+  function resetLabel(w: QuotaWindowDiagnosis): string {
+    return formatDateTime(w.resetsAt);
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
@@ -112,6 +117,23 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnl
           </div>
         ) : (
           <form onSubmit={handleSave} className="space-y-4">
+            {/* 超限横幅：状态 + 哪个窗口超了 + 恢复时间/指引（「解了又封」的可观测性） */}
+            {quota?.status === 'quota_exceeded' && (quota.exceededWindows?.length ?? 0) > 0 && (
+              <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-3 space-y-1.5">
+                <p className="text-sm font-semibold text-destructive">当前状态：配额超限</p>
+                {quota.exceededWindows!.map((w) => (
+                  <p key={w.window} className="text-xs text-destructive">
+                    {w.window === 'daily' ? '日配额' : '月配额'}已用 {formatTokens(w.used)} / {formatTokens(w.limit)}，将于 {resetLabel(w)} 自动恢复
+                  </p>
+                ))}
+                <p className="text-xs text-muted-foreground">
+                  {readOnly
+                    ? '恢复前无法调用；如需提前恢复请联系管理员调整配额'
+                    : '超限窗口存在期间解封会被立即再次禁用；调高上方限额并保存即可恢复使用'}
+                </p>
+              </div>
+            )}
+
             {/* Current usage */}
             {quota && (
               <div className="rounded-lg bg-muted p-3 space-y-2">
@@ -119,14 +141,18 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnl
                 <div className="grid grid-cols-2 gap-2 text-sm">
                   <div>
                     <span className="text-muted-foreground">今日 Tokens：</span>
-                    <span className="font-medium">{formatTokens(Number(quota.usage.today.tokens))}</span>
+                    <span className={`font-medium ${quota.exceededWindows?.some((w) => w.window === 'daily') ? 'text-destructive' : ''}`}>
+                      {formatTokens(Number(quota.usage.today.tokens))}
+                    </span>
                     {quota.usage.today.percentage != null && (
                       <span className="ml-1 text-xs text-muted-foreground">({quota.usage.today.percentage}%)</span>
                     )}
                   </div>
                   <div>
                     <span className="text-muted-foreground">本月 Tokens：</span>
-                    <span className="font-medium">{formatTokens(Number(quota.usage.month.tokens))}</span>
+                    <span className={`font-medium ${quota.exceededWindows?.some((w) => w.window === 'monthly') ? 'text-destructive' : ''}`}>
+                      {formatTokens(Number(quota.usage.month.tokens))}
+                    </span>
                     {quota.usage.month.percentage != null && (
                       <span className="ml-1 text-xs text-muted-foreground">({quota.usage.month.percentage}%)</span>
                     )}

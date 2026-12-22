@@ -107,6 +107,7 @@ export async function persistRequestLog(
     completionTokens: usage?.completionTokens ?? null,
     cacheReadTokens: usage?.cacheReadTokens ?? null,
     cacheCreationTokens: usage?.cacheCreationTokens ?? null,
+    imageCount: usage?.imageCount ?? null,
     isStream,
     errorMessage: null,
   }).onDuplicateKeyUpdate({
@@ -124,6 +125,7 @@ export async function persistRequestLog(
       completionTokens: sql`VALUES(completion_tokens)`,
       cacheReadTokens: sql`VALUES(cache_read_tokens)`,
       cacheCreationTokens: sql`VALUES(cache_creation_tokens)`,
+      imageCount: sql`VALUES(image_count)`,
       isStream: sql`VALUES(is_stream)`,
       errorMessage: sql`VALUES(error_message)`,
     },

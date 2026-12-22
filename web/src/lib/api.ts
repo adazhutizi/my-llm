@@ -37,6 +37,7 @@ import type {
   ReportTrendPoint,
   ReportDimensionItem,
   ReportStatusItem,
+  ReportCostData,
   ReportFilterParams,
   ReportGranularity,
   ModelRecordRow,
@@ -446,7 +447,7 @@ export function listApps(params?: { page?: number; pageSize?: number; search?: s
   return fetchPaginated<App>(`/apps?${qs}`);
 }
 
-export function createApp(data: { name: string; description?: string; ownerId?: number }): Promise<App> {
+export function createApp(data: { name: string; description?: string }): Promise<App> {
   return fetchUnwrap<App>('/apps', { method: 'POST', body: JSON.stringify(data) });
 }
 
@@ -702,6 +703,15 @@ export function getReportByProvider(params: ReportFilterParams): Promise<ReportD
 
 export function getReportByStatus(params: ReportFilterParams): Promise<ReportStatusItem[]> {
   return fetchUnwrap<ReportStatusItem[]>(`/reports/by-status?${buildReportQs(params)}`);
+}
+
+// 预估费用(虚拟模型价格 × 用量,分币种小计;granularity 同趋势分桶)
+export function getReportCost(
+  params: ReportFilterParams & { granularity?: ReportGranularity },
+): Promise<ReportCostData> {
+  const { granularity, ...rest } = params;
+  const extra = granularity ? { granularity } : undefined;
+  return fetchUnwrap<ReportCostData>(`/reports/cost?${buildReportQs(rest, extra)}`);
 }
 
 // ── Settings ──────────────────────────────────────────────────────────────

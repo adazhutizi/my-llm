@@ -11,13 +11,14 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@/components/ui/select';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { InlineCombobox } from '@/components/inline-combobox';
-import { TrendChart, DistributionCharts, type DistDatum } from '@/components/report-charts';
+import { TrendChart, DistributionCharts, CostTrendChart, formatCost, type DistDatum } from '@/components/report-charts';
 import {
   getReportOverview,
   getReportTrends,
   getReportByModel,
   getReportByProvider,
   getReportByStatus,
+  getReportCost,
   getLogFilterOptions,
   listUsers,
   listApiKeys,
@@ -29,6 +30,7 @@ import type {
   ReportTrendPoint,
   ReportDimensionItem,
   ReportStatusItem,
+  ReportCostData,
   ReportGranularity,
   ReportFilterParams,
   User,
@@ -47,6 +49,7 @@ import {
   BarChart3,
   Database,
   AlertTriangle,
+  Coins,
 } from 'lucide-react';
 
 // Stock window per trend granularity (Beijing-day boundaries — the backend
@@ -135,6 +138,7 @@ function ReportsPageContent() {
   const [byModel, setByModel] = useState<ReportDimensionItem[]>([]);
   const [byProvider, setByProvider] = useState<ReportDimensionItem[]>([]);
   const [byStatus, setByStatus] = useState<ReportStatusItem[]>([]);
+  const [cost, setCost] = useState<ReportCostData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -227,12 +231,14 @@ function ReportsPageContent() {
         getReportByModel(params),
         getReportByProvider(params),
         getReportByStatus(params),
+        getReportCost({ ...params, granularity }),
       ]);
       if (results[0].status === 'fulfilled') setOverview(results[0].value);
       if (results[1].status === 'fulfilled') setTrends(results[1].value);
       if (results[2].status === 'fulfilled') setByModel(results[2].value);
       if (results[3].status === 'fulfilled') setByProvider(results[3].value);
       if (results[4].status === 'fulfilled') setByStatus(results[4].value);
+      if (results[5].status === 'fulfilled') setCost(results[5].value);
       // Only fatal if every endpoint rejected (partial failures keep the charts
       // that did load, mirroring the overview page's tolerant policy).
       if (results.every((r) => r.status === 'rejected')) {
@@ -498,7 +504,7 @@ function ReportsPageContent() {
       )}
 
       {/* ── KPI cards ─────────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <StatCard
           title="总请求数"
           value={overview ? formatNumber(overview.totalRequests) : '0'}
@@ -526,6 +532,28 @@ function ReportsPageContent() {
           value={overview ? formatPercent(overview.errorRate) : '0%'}
           subtitle={`${dateFrom ? dateFrom.slice(0, 10) : ''} ~ ${dateTo ? dateTo.slice(0, 10) : ''}`}
           icon={<AlertTriangle className="h-6 w-6" />}
+        />
+        {/* 预估费用:分币种小计(不折算);无任何价格配置时提示去模型页配置 */}
+        <StatCard
+          title="预估费用"
+          value={
+            cost
+              ? [
+                  cost.totals.CNY > 0 ? `¥${formatCost(cost.totals.CNY)}` : null,
+                  cost.totals.USD > 0 ? `$${formatCost(cost.totals.USD)}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' + ') || '¥0'
+              : '—'
+          }
+          subtitle={
+            cost && cost.unpriced.length > 0
+              ? `${cost.unpriced.length} 个模型未配置价格`
+              : cost && cost.byModel.length === 0
+                ? '未配置模型价格'
+                : undefined
+          }
+          icon={<Coins className="h-6 w-6" />}
         />
       </div>
 
@@ -563,10 +591,62 @@ function ReportsPageContent() {
               ) : (
                 <TrendChart points={trends} granularity={granularity} />
               )}
+              {/* 预估费用趋势(分币种,仅已配置价格的模型) */}
+              {cost && cost.trends.length > 0 && (
+                <div className="mt-6">
+                  <h4 className="text-sm font-medium text-muted-foreground mb-2">预估费用趋势</h4>
+                  <CostTrendChart points={cost.trends} granularity={granularity} />
+                </div>
+              )}
             </TabsContent>
 
             <TabsContent value="model" className="mt-4">
               <DistributionCharts data={modelData} metricLabel="Tokens" emptyHint="当前筛选下暂无模型数据" />
+              {/* 模型费用明细:原币金额 + 用量构成。未计价模型不在表里,在下方提示。 */}
+              {cost && cost.byModel.length > 0 && (
+                <div className="mt-6">
+                  <h4 className="text-sm font-medium text-muted-foreground mb-2">模型费用明细</h4>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b text-left text-muted-foreground">
+                          <th className="py-2 pr-4 font-medium">模型</th>
+                          <th className="py-2 pr-4 font-medium">预估费用</th>
+                          <th className="py-2 pr-4 font-medium">请求数</th>
+                          <th className="py-2 pr-4 font-medium">图片张数</th>
+                          <th className="py-2 pr-4 font-medium">输入 Token</th>
+                          <th className="py-2 pr-4 font-medium">输出 Token</th>
+                          <th className="py-2 font-medium">缓存 Token</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cost.byModel.map((m) => (
+                          <tr key={m.model ?? 'unknown'} className="border-b last:border-0">
+                            <td className="py-2 pr-4 font-mono text-xs">{m.model ?? '未知'}</td>
+                            <td className="py-2 pr-4 font-medium">
+                              {m.currency === 'CNY' ? '¥' : '$'}{formatCost(m.cost)}
+                            </td>
+                            <td className="py-2 pr-4">{formatNumber(m.totalRequests)}</td>
+                            <td className="py-2 pr-4">{m.totalImages > 0 ? formatNumber(m.totalImages) : '—'}</td>
+                            <td className="py-2 pr-4">{formatTokens(m.totalPromptTokens)}</td>
+                            <td className="py-2 pr-4">{formatTokens(m.totalCompletionTokens)}</td>
+                            <td className="py-2">
+                              {formatTokens(m.totalCacheReadTokens + m.totalCacheCreationTokens)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {cost.unpriced.length > 0 && (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      以下 {cost.unpriced.length} 个模型未配置价格、未计入费用：
+                      {cost.unpriced.map((u) => u.model ?? '未知').join('、')}
+                      （在「虚拟模型」页配置价格后计入）
+                    </p>
+                  )}
+                </div>
+              )}
             </TabsContent>
 
             <TabsContent value="provider" className="mt-4">

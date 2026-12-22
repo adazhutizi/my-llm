@@ -45,13 +45,12 @@ export async function getAppById(id: number) {
   return results[0] ?? null;
 }
 
-export async function createApp(data: { name: string; description?: string; ownerId?: number }) {
+export async function createApp(data: { name: string; description?: string }) {
   const db = getDb();
 
   await db.insert(apps).values({
     name: data.name,
     description: data.description ?? null,
-    ownerId: data.ownerId ?? null,
   });
 
   // Retrieve the inserted record

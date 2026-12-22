@@ -28,7 +28,7 @@ import {
   Bar,
   Legend,
 } from 'recharts';
-import type { ReportTrendPoint, ReportGranularity } from '@/lib/types';
+import type { ReportTrendPoint, ReportGranularity, ReportCostTrendPoint } from '@/lib/types';
 
 // Stable palette — first three tones mirror the overview page, the rest extend
 // for multi-category pie/bar charts.
@@ -49,6 +49,15 @@ function formatTokens(n: number): string {
 }
 
 const formatNumber = (n: number) => n.toLocaleString();
+
+// 金额(原币数值,不带币种符号):大数千分位取整,常规保留 2 位,小额保 4 位
+// (单价低的模型 × 少量 token 可能出现 0.0x 这类小数)。
+export function formatCost(n: number): string {
+  if (n === 0) return '0';
+  if (n >= 1000) return n.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  if (n >= 0.01) return n.toFixed(2);
+  return n.toFixed(4);
+}
 
 // ── Trend chart ──────────────────────────────────────────────────────────
 
@@ -100,6 +109,48 @@ export function TrendChart({ points, granularity }: { points: ReportTrendPoint[]
         <Line yAxisId="left" type="monotone" dataKey="requests" stroke={REPORT_COLORS[0]} strokeWidth={2} dot={false} name="请求数" />
         <Line yAxisId="right" type="monotone" dataKey="tokens" stroke={REPORT_COLORS[1]} strokeWidth={2} dot={false} name="Tokens" />
         <Line yAxisId="right" type="monotone" dataKey="cacheTokens" stroke={REPORT_COLORS[2]} strokeWidth={2} dot={false} name="缓存 Tokens" />
+      </LineChart>
+    </ResponsiveContainer>
+  );
+}
+
+// ── Cost trend chart ─────────────────────────────────────────────────────
+// 预估费用趋势:分币种双序列(CNY 左轴 / USD 右轴),不折算。某币种全 0 时
+// 不渲染该序列(0 值平线只会挤占坐标轴)。
+
+export function CostTrendChart({
+  points,
+  granularity,
+}: {
+  points: ReportCostTrendPoint[];
+  granularity: ReportGranularity;
+}) {
+  const data = points.map((p) => ({ time: p.timeBucket, cny: p.cny, usd: p.usd }));
+  const hasCny = data.some((d) => d.cny !== 0);
+  const hasUsd = data.some((d) => d.usd !== 0);
+
+  return (
+    <ResponsiveContainer width="100%" height={280}>
+      <LineChart data={data}>
+        <CartesianGrid strokeDasharray="3 3" />
+        <XAxis
+          dataKey="time"
+          tickFormatter={(val: string) => formatTick(val, granularity)}
+          minTickGap={16}
+        />
+        {hasCny && <YAxis yAxisId="cny" />}
+        {hasUsd && <YAxis yAxisId="usd" orientation="right" />}
+        <Tooltip
+          labelFormatter={(val: string) => formatTick(val, granularity)}
+          formatter={(value, name) => [formatCost(Number(value)), name]}
+        />
+        <Legend />
+        {hasCny && (
+          <Line yAxisId="cny" type="monotone" dataKey="cny" stroke={REPORT_COLORS[0]} strokeWidth={2} dot={false} name="费用（¥）" />
+        )}
+        {hasUsd && (
+          <Line yAxisId="usd" type="monotone" dataKey="usd" stroke={REPORT_COLORS[3]} strokeWidth={2} dot={false} name="费用（$）" />
+        )}
       </LineChart>
     </ResponsiveContainer>
   );

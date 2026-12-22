@@ -231,6 +231,31 @@ describe('trackUsageAndEnforceQuota - streaming paths', () => {
     expect(vi.mocked(incrementQuotaCache)).toHaveBeenCalledWith('quota:api_key:7', 300);
   });
 
+  it('persists imageCount into the usage bucket (per-image billing source)', async () => {
+    // 生图张数进 usage_records(按张计费的用量来源);未设置时记 0,
+    // 且不影响 totalTokens / 配额递增(图片无 token)。
+    vi.mocked(checkQuota).mockResolvedValue({ over: false });
+
+    const auth: AuthContext = { mode: 'dedicated', keyId: 7 };
+    const usage: UsageData = {
+      model: 'dall-e-3',
+      provider: 'example',
+      promptTokens: 0,
+      completionTokens: 0,
+      imageCount: 4,
+      isError: false,
+    };
+
+    await trackUsageAndEnforceQuota(makeStreamingContext(auth), usage);
+
+    // trackUsage 真跑(见上文 mock 说明),insert 的 values 可从 mock results 取回。
+    const values = (mockDb.insert.mock.results[0].value as { values: ReturnType<typeof vi.fn> })
+      .values.mock.calls[0][0] as Record<string, unknown>;
+    expect(values.imageCount).toBe(4);
+    expect(values.totalTokens).toBe(0); // 张数不进 token 口径
+    expect(vi.mocked(incrementQuotaCache)).toHaveBeenCalledWith('quota:api_key:7', 0);
+  });
+
   it('isolation: cache increment failure must not break the disable check, and neither throws', async () => {
     // enforce 是流式回调里 persistRequestLog 之前的兄弟语句:任何一步抛错都会让
     // 请求日志被跳过。cache increment 与 disable check 各自兜底,只有 trackUsage

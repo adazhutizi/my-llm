@@ -55,6 +55,26 @@ export function getPrevMonthStart(): Date {
 }
 
 /**
+ * End of the current quota day in Beijing time (tomorrow 00:00 CST), as a UTC
+ * Date — when a daily-window limit auto-resets. China has no DST, so +24h on
+ * the truncated instant is exact.
+ */
+export function getDayReset(): Date {
+  return new Date(getDayStart().getTime() + 24 * 60 * 60 * 1000);
+}
+
+/**
+ * End of the current quota month in Beijing time (1st of next month 00:00
+ * CST), as a UTC Date — when a monthly-window limit auto-resets. Date.UTC
+ * normalises month=12 into January of the next year.
+ */
+export function getMonthReset(): Date {
+  const now = new Date();
+  const bj = new Date(now.getTime() + QUOTA_TZ_OFFSET_MS);
+  return new Date(Date.UTC(bj.getUTCFullYear(), bj.getUTCMonth() + 1, 1) - QUOTA_TZ_OFFSET_MS);
+}
+
+/**
  * Extract the client-declared output cap for quota precheck estimation.
  * Reads the field each protocol actually uses — CC legacy `max_tokens`,
  * Responses API `max_output_tokens`, CC o-series `max_completion_tokens`,
@@ -258,6 +278,58 @@ export async function checkQuota(
     }
   }
   return { over: false };
+}
+
+// ── 配额超限窗口诊断（管理员可观测性，2026-12）──────────────────────────
+// 「解了又封」的根因：restore 只改 status 不动用量，若某窗口（日/月）当前
+// 仍超限，响应后检查会立即再次禁用。诊断给出「哪个窗口、用量/限额、何时
+// 自然恢复」，restore 据此拒绝注定无效的解封（409），配额对话框据此展示。
+
+export interface QuotaWindowDiagnosis {
+  window: 'daily' | 'monthly';
+  used: number;
+  limit: number;
+  /** 该窗口自动恢复的时刻（北京窗口边界），UTC ISO 串。 */
+  resetsAt: string;
+}
+
+/**
+ * List the quota windows a target is CURRENTLY over — same accuracy and
+ * thresholds as checkQuota/tryRestoreQuota (DB sums via sumTokensUsed,
+ * `used >= limit`, unconfigured windows omitted), but carrying the numbers
+ * and reset time so callers can explain WHY and WHEN instead of a bare
+ * boolean. Empty array = nothing exceeded (a restore would stick).
+ */
+export async function diagnoseQuotaWindows(
+  check: QuotaCheck,
+): Promise<QuotaWindowDiagnosis[]> {
+  const limit = await getRateLimitConfig(check.type, check.id);
+  if (!limit) return [];
+
+  const windows: QuotaWindowDiagnosis[] = [];
+  if (limit.dailyTokens != null) {
+    const used = await sumTokensUsed(check, getDayStart());
+    if (used >= limit.dailyTokens) {
+      windows.push({
+        window: 'daily',
+        used,
+        limit: limit.dailyTokens,
+        resetsAt: getDayReset().toISOString(),
+      });
+    }
+  }
+  if (limit.monthlyTokens != null) {
+    const used = await sumTokensUsed(check, getMonthStart());
+    if (used >= limit.monthlyTokens) {
+      windows.push({
+        window: 'monthly',
+        used,
+        limit: limit.monthlyTokens,
+        resetsAt: getMonthReset().toISOString(),
+      });
+    }
+  }
+  return windows;
 }
 
 /**
