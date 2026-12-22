@@ -193,3 +193,70 @@ describe('images generation imageCount tracking', () => {
     expect((await run({ model: 'dall-e-virt', prompt: 'x', n: 2.9 }))?.imageCount).toBe(2);
   });
 });
+
+// ── gpt-image 系列 token 记账(token 计费的用量来源)──────────────────────
+
+describe('images generation token usage tracking', () => {
+  // gpt-image 系列响应带 OpenAI 形态 usage(input_tokens 已含 cached 子集),
+  // 经 splitOpenAIUsage 拆解——与 chat 链路同口径,防 cache 双计。
+  function mockSuccessWithUsage(usage: unknown) {
+    mockedCreateProvider.mockReturnValue({
+      send: vi.fn(async () => ({
+        status: 200,
+        headers: {},
+        body: { data: [{ url: 'https://cdn.example.com/a.png' }], usage },
+      })),
+    } as never);
+  }
+
+  async function run(body: Record<string, unknown>) {
+    const captured: CapturedUsage[] = [];
+    const app = makeApp(captured);
+    const res = await app.request('/openai/v1/images/generations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect(res.status).toBe(200);
+    return captured[0];
+  }
+
+  it('records token usage from a gpt-image style response (cached peeled out of input)', async () => {
+    mockSuccessWithUsage({
+      type: 'tokens',
+      input_tokens: 120,
+      input_tokens_details: { text_tokens: 100, image_tokens: 20, cached_tokens: 30 },
+      output_tokens: 4160,
+    });
+    const usage = await run({ model: 'gpt-image-virt', prompt: 'a cat', n: 2 });
+    expect(usage).toMatchObject({
+      promptTokens: 90, // 120 - 30 cached
+      completionTokens: 4160,
+      cacheReadTokens: 30,
+      imageCount: 2,
+      isError: false,
+    });
+  });
+
+  it('records tokens without cache details verbatim', async () => {
+    mockSuccessWithUsage({ input_tokens: 15, output_tokens: 1056 });
+    const usage = await run({ model: 'gpt-image-virt', prompt: 'a cat' });
+    expect(usage).toMatchObject({
+      promptTokens: 15,
+      completionTokens: 1056,
+      cacheReadTokens: 0,
+      imageCount: 1,
+    });
+  });
+
+  it('keeps zeros when the response has no usage (legacy DALL·E per-image billing)', async () => {
+    mockSuccessWithUsage(undefined);
+    const usage = await run({ model: 'dall-e-virt', prompt: 'a cat' });
+    expect(usage).toMatchObject({
+      promptTokens: 0,
+      completionTokens: 0,
+      imageCount: 1,
+      isError: false,
+    });
+  });
+});

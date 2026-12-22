@@ -31,7 +31,9 @@ function removeUndefined(obj: Record<string, unknown>): Record<string, unknown> 
 // total = prompt + completion + cacheRead (usage-track.ts), we peel cached out:
 // promptTokens = non-cached input, cacheRead = cached portion.
 // See CLAUDE.md "Token 统计与配额口径".
-function splitOpenAIUsage(usage: any): {
+// Exported for the images-generations route: gpt-image 系列按 token 计费，
+// 响应 usage 与 chat 同为 OpenAI 形态（input_tokens 已含 cached 子集）。
+export function splitOpenAIUsage(usage: any): {
   promptTokens: number;
   completionTokens: number;
   cacheRead: number;

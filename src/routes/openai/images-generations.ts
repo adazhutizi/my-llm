@@ -12,6 +12,7 @@ import {
 } from '../../utils/errors.js';
 import type { UsageData } from '../../middleware/usage-track.js';
 import type { UpstreamRequest } from '../../providers/base.js';
+import { splitOpenAIUsage } from '../../providers/openai.js';
 import { logUpstreamError } from '../../utils/upstream-error.js';
 
 export const imageGenerations = new Hono();
@@ -102,15 +103,24 @@ imageGenerations.post('/', async (c) => {
       );
     }
 
-    // Images have no tokens — track request count + image count (the request's
-    // `n`, what per-image billing multiplies; API default is 1). Malformed /
-    // out-of-range values fall back to 1 rather than rejecting: upstream is the
-    // authority on bad input, we only need a sane billing proxy.
+    // Token usage: gpt-image 系列按 token 计费（text/image input + image
+    // output tokens），响应带 OpenAI 形态 usage（input_tokens 已含 cached
+    // 子集，经 splitOpenAIUsage 拆解，与 chat 链路同口径）；旧 DALL·E 系列
+    // 响应无 usage → 记 0，按张计费（per_image 价格模式）不受影响。
+    // Image count: the request's `n` (what per-image billing multiplies; API
+    // default is 1). Malformed / out-of-range values fall back to 1 rather than
+    // rejecting: upstream is the authority on bad input, we only need a sane
+    // billing proxy.
+    const usageBody = (upstreamRes.body as Record<string, unknown> | null)?.usage;
+    const { promptTokens, completionTokens, cacheRead } = usageBody
+      ? splitOpenAIUsage(usageBody)
+      : { promptTokens: 0, completionTokens: 0, cacheRead: 0 };
     c.set('usage', {
       model: modelId,
       provider: resolved.provider,
-      promptTokens: 0,
-      completionTokens: 0,
+      promptTokens,
+      completionTokens,
+      cacheReadTokens: cacheRead,
       imageCount: Math.max(1, Math.floor(Number(requestBody.n) || 1)),
       isError: false,
     } satisfies UsageData);

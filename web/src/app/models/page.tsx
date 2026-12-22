@@ -499,8 +499,8 @@ export default function ModelsPage() {
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="token">按 Token（对话 / Embedding）</SelectItem>
-                            <SelectItem value="per_image">按张计费（生图）</SelectItem>
+                            <SelectItem value="token">按 Token（对话 / Embedding / gpt-image 系列生图）</SelectItem>
+                            <SelectItem value="per_image">按张计费（DALL·E 系列生图）</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
@@ -564,7 +564,8 @@ export default function ModelsPage() {
                           />
                         </div>
                         <p className="col-span-3 text-xs text-muted-foreground">
-                          单价为每 100 万 tokens；embedding 模型只需填「输入」；缓存价同时作用于缓存读与缓存写（Claude
+                          单价为每 100 万 tokens；embedding 模型只需填「输入」；按 token
+                          计费的生图模型（gpt-image 系列）同样用本模式——「输入」填文本输入单价、「输出」填图片输出单价（图片输入单价无处单列，并入输入价近似）；缓存价同时作用于缓存读与缓存写（Claude
                           官方读写异价，此处按单一价近似）。
                         </p>
                       </div>
