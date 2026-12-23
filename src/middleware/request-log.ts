@@ -179,7 +179,28 @@ export async function requestLogMiddleware(c: Context, next: Next) {
   try {
     requestBody = await c.req.json();
   } catch {
-    // Body isn't JSON or doesn't exist – that's fine
+    // Body isn't JSON or doesn't exist – that's fine. multipart/form-data
+    // (e.g. /images/edits, or any form-style request a dedicated key forwards)
+    // falls through to a metadata-only capture below so the log row keeps the
+    // model/prompt/n fields instead of a bare null. Hono caches the raw body
+    // text after the first read, so this parse doesn't race the handler's own
+    // parseBody().
+    try {
+      const contentType = c.req.header('content-type') || '';
+      if (contentType.includes('multipart/form-data')) {
+        const form = await c.req.parseBody({ all: true });
+        const fileMeta = (v: string | File) =>
+          v instanceof File ? { __file: v.name, size: v.size, type: v.type } : v;
+        requestBody = Object.fromEntries(
+          Object.entries(form).map(([k, v]) => [
+            k,
+            Array.isArray(v) ? v.map(fileMeta) : fileMeta(v),
+          ]),
+        );
+      }
+    } catch {
+      // best-effort — a null request_body is acceptable
+    }
   }
 
   const startTime = Date.now();

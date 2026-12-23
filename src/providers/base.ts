@@ -72,10 +72,21 @@ export abstract class BaseProvider implements ProviderAdapter {
   abstract transformStreamChunk(chunk: UpstreamStreamChunk): InternalStreamChunk | null;
 
   async send(request: UpstreamRequest): Promise<UpstreamResponse> {
+    // multipart passthrough (/images/edits): a FormData body must go to fetch
+    // VERBATIM — JSON.stringify would render every File as `{}`, and a manually
+    // set Content-Type (even the client's original) carries a boundary that
+    // won't match the re-encoded form. Strip any Content-Type so fetch generates
+    // the multipart header itself. openStream is JSON-only by construction.
+    const isFormData = typeof FormData !== 'undefined' && request.body instanceof FormData;
+    const headers = isFormData
+      ? Object.fromEntries(
+          Object.entries(request.headers).filter(([k]) => k.toLowerCase() !== 'content-type'),
+        )
+      : request.headers;
     const response = await fetch(request.url, {
       method: request.method,
-      headers: request.headers,
-      body: JSON.stringify(request.body),
+      headers,
+      body: isFormData ? (request.body as FormData) : JSON.stringify(request.body),
       signal: AbortSignal.timeout(this.config.timeout || UPSTREAM_TIMEOUT_MS),
     });
 

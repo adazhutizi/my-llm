@@ -69,7 +69,20 @@ export async function quotaCheckMiddleware(c: Context, next: Next) {
   const path = c.req.path;
 
   // Parse body (Hono caches the result internally — downstream can re-read)
-  const body = await c.req.json().catch(() => null);
+  let body = await c.req.json().catch(() => null);
+  // multipart (/images/edits): the model lives in a form field, so json()
+  // yields null — without this fallback the per-key model policy (allow/block
+  // list + per-model quotas) would be silently bypassed on the edits route.
+  // Only the model field is needed below (images paths estimate 0 tokens).
+  // Hono caches the raw body text after the json() read, so re-parsing is safe.
+  if (body === null) {
+    const contentType = c.req.header('content-type') || '';
+    if (contentType.includes('multipart/form-data')) {
+      const form = await c.req.parseBody({ all: true }).catch(() => null);
+      const m = form?.model;
+      body = { model: Array.isArray(m) ? m[0] : m };
+    }
+  }
   const estimatedTokens = extractMaxTokens(body, path);
 
   // ── Per-key model policy (allow/block list + per-model token limits) ──────

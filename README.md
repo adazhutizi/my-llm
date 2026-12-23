@@ -249,7 +249,7 @@ curl https://your-gateway/openai/v1/embeddings \
 
 `input` 支持字符串或字符串数组（批量嵌入）。支持 `encoding_format`、`dimensions` 等标准参数。仅 OpenAI 兼容服务商（OpenAI、DashScope）支持此接口。
 
-#### 5. OpenAI Images（图片生成）
+#### 5. OpenAI Images（图片生成与编辑）
 
 ```
 POST /openai/v1/images/generations
@@ -270,6 +270,23 @@ curl https://your-gateway/openai/v1/images/generations \
 支持 `quality`、`style`、`response_format` 等标准参数。仅 OpenAI 兼容服务商支持此接口。
 
 用量记账与计费模式：请求的生成张数（`n`，默认 1）始终记录；新一代模型（gpt-image 系列）按 token 计费，其响应携带的 `usage`（文本/图片输入 + 图片输出 token）会按与对话接口相同的口径记账（含缓存拆解），旧系列（DALL·E 2/3）响应无 usage、token 记 0、按张计费。
+
+**图片编辑**（gpt-image 系列，`multipart/form-data`）：
+
+```
+POST /openai/v1/images/edits
+```
+
+```bash
+curl https://your-gateway/openai/v1/images/edits \
+  -H "Authorization: Bearer app_sk_xxxx" \
+  -F "model=gpt-image-2.5-sunburst" \
+  -F "prompt=给猫戴上一顶红色的帽子" \
+  -F "image[]=@cat.png" \
+  -F "mask=@mask.png"
+```
+
+编辑请求走 multipart 表单（生成走 JSON、编辑走表单）：`image`（单图）/ `image[]`（多参考图，可重复）/ `mask`（蒙版局部编辑）等文件字段原样透传，网关仅替换虚拟模型名；支持 `input_fidelity`、`size`、`quality`、`n` 等标准参数。用量记账与计费模式与生成完全同口径（按张 / 按 token），按 Key 的模型限制名单同样生效。`/v1/images/variations` 已被 OpenAI 退役（官方指引改用编辑接口），网关不提供。请求日志对表单请求记录元信息（模型、提示词、张数、文件名与大小），文件内容不落库。注意：编辑端点是否可用取决于所选服务商（OpenAI 原生支持；部分 OpenAI 兼容端点可能不提供 `/images/edits`，调用会收到该服务商返回的错误）。
 
 #### 6. OpenAI Models（模型列表）
 

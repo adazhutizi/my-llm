@@ -16,6 +16,7 @@ import { responses } from './routes/openai/responses.js';
 import { embeddings } from './routes/openai/embeddings.js';
 import { models } from './routes/openai/models.js';
 import { imageGenerations } from './routes/openai/images-generations.js';
+import { imageEdits } from './routes/openai/images-edits.js';
 import { messages } from './routes/anthropic/messages.js';
 import { adminApiKeys } from './routes/admin/api-keys.js';
 import { adminApiTokens } from './routes/admin/api-tokens.js';
@@ -75,6 +76,7 @@ app.route('/openai/v1/responses', responses);
 app.route('/openai/v1/embeddings', embeddings);
 app.route('/openai/v1/models', models);
 app.route('/openai/v1/images/generations', imageGenerations);
+app.route('/openai/v1/images/edits', imageEdits);
 
 // ── Anthropic-compatible routes ─────────────────────────────────────────
 

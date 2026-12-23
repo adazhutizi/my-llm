@@ -63,7 +63,9 @@ pnpm --filter llm-gateway-dashboard lint
 **已知边界**:Responses 客户端打只支持 CC 的上游(同族透传发 `/responses`)仍会 404(与现状一致,非回归);CC + DashScope(`apiType='openai'` 但兼容端点是 `/chat/completions`)从误发 `/responses` 改为发 `/chat/completions`(反而修复)。同族透传测试见 `tests/passthrough.test.ts`;三路由 Internal 测试已切到跨族场景(上游 `apiType` 设对族以走 Internal)。
 
 ### 透传接口
-非 chat 类(`/openai/v1/embeddings`、`/openai/v1/images/generations`):网关做认证/限流/配额/日志,请求体原样转发(仅换虚拟模型名),响应原样返回;不走 `transformRequest`,直接构建 `UpstreamRequest` 复用 `BaseProvider.send()`。`GET /openai/v1/models` 纯本地查 `virtual_models`。
+非 chat 类(`/openai/v1/embeddings`、`/openai/v1/images/generations`、`/openai/v1/images/edits`):网关做认证/限流/配额/日志,请求体原样转发(仅换虚拟模型名),响应原样返回;不走 `transformRequest`,直接构建 `UpstreamRequest` 复用 `BaseProvider.send()`。`GET /openai/v1/models` 纯本地查 `virtual_models`。
+- **images/edits 是 multipart**(2026-12;生成走 JSON、编辑走 multipart,官方 `/v1/images/variations` 已退役故不加):路由 `c.req.parseBody({all:true})` 解析(`image[]` 重复字段聚数组、单图 `image`/`mask` 标量),**除 model 外字段名/文件/顺序原样重建 FormData 只换 model 值**;**Content-Type 刻意不设**——`BaseProvider.send()` 对 FormData body 原样交 fetch 自动生成 boundary(`JSON.stringify` 会把 File 变 `{}`、手动复用客户端 Content-Type 会因 boundary 对不上被上游解析失败),send 同时防御性剥掉调用方的 Content-Type(钉死 `embeddings-images-route.test.ts` 的 send 组)。记账与 generations 完全同口径:gpt-image 按响应真实 usage 记 token(`splitOpenAIUsage` 拆 cache)、`n`(form 字符串字段)记张数回退 1、上游 ≥400 落 isError usage。`extractMaxTokens` 的 images 免预估分支用 `/images/` 前缀同时覆盖两路径。
+- **multipart 请求日志记元信息**(同次):requestLogMiddleware 的 json() 失败且 content-type 为 multipart 时 `parseBody({all:true})` 兜底——字符串字段原样、文件记 `{__file,size,type}`(文件内容不落库);dedicated 透传的表单类请求同样受益。Hono 首次读 body 后缓存原始文本,与 handler 的 parseBody 不冲突。
 
 ### 中间件链(顺序重要)
 - **LLM 路由**(`/openai/*`、`/anthropic/*`):cors → requestId → requestLog → auth → rateLimit → uaPolicy → quotaCheck → usageTrack → dedicatedProxy
@@ -208,7 +210,7 @@ dedicated key 的上游 key 额度耗尽时,管理员临时借用其他上游凭
 
 ### 按 Key 的模型限制(modelPolicy,2026-09)
 每个 API key 可配**可用模型名单 + 按模型日/月 Token 配额**,存 `api_keys.permissions` JSON 的 `modelPolicy` 键(零迁移;`{mode:'all'|'allow'|'block', models:[虚拟模型ID], limits:{模型ID:{dailyTokens,monthlyTokens}}}`,缺省/`all`/解析失败=全部可用不限量)。领域逻辑单一真相源 `src/services/model-policy.ts`(`parseModelPolicy` **fail-open**:畸形数据视为不限制+warn 日志,坏数据不能锁死 key;`isModelAllowed`/`getModelLimit`)。
-- **判定收口在 `quotaCheckMiddleware`**(已解析 body、已跳过 GET/dedicated):读 `body.model` 字符串 → 名单不过 → **403 `model_not_allowed`**(`Errors.modelNotAllowed`,Anthropic 侧 type=`permission_error`)→ 过名单再查 `getModelLimit` 预检(前瞻判据 `used+estimated>limit` 同总量配额,429 消息带模型名)。**403 优先于总量 429**(权限答案先于配额答案)。**坑:必须按 `body.model` 字符串判定而非查 virtual_models**——`resolveModel` 的 PREFIX_MAP 前缀兜底(未登记 `gpt-*`/`claude-*` 名字也能路由)是名单旁路,按请求字符串匹配天然堵住。embeddings/images/3 条 LLM 路由+catch-all 全走此中间件天然覆盖;body 无 model 字段跳过判定。
+- **判定收口在 `quotaCheckMiddleware`**(已解析 body、已跳过 GET/dedicated):读 `body.model` 字符串 → 名单不过 → **403 `model_not_allowed`**(`Errors.modelNotAllowed`,Anthropic 侧 type=`permission_error`)→ 过名单再查 `getModelLimit` 预检(前瞻判据 `used+estimated>limit` 同总量配额,429 消息带模型名)。**403 优先于总量 429**(权限答案先于配额答案)。**坑:必须按 `body.model` 字符串判定而非查 virtual_models**——`resolveModel` 的 PREFIX_MAP 前缀兜底(未登记 `gpt-*`/`claude-*` 名字也能路由)是名单旁路,按请求字符串匹配天然堵住。embeddings/images/3 条 LLM 路由+catch-all 全走此中间件天然覆盖;body 无 model 字段跳过判定。**坑:multipart(`/images/edits`)的 model 在 form 字段里,`json()` 返 null(2026-12 补修:不做 fallback 时 edits 请求整体绕过模型限制名单)**——json() 失败且 content-type 为 multipart 时 `parseBody({all:true})` 提取 model 构造伪 body(Hono 缓存 body 文本,二次解析无冲突;钉死 `quota-check.test.ts` multipart 组)。
 - **模型级超限不写 `status=quota_exceeded`**(那是 key/user/app 级总量机制,禁整个 key 会误伤其他模型)——只靠预检 429 拦截,窗口滚动天然恢复。
 - **口径不变量:`usage.model` 记虚拟模型名**(路由 `c.set('usage',{model:modelId})`),与 `body.model` 同词表——预检(`sumTokensUsed(...,model?)`)、记账(`usage_records.model`)、递增桶三者必须同名,换 realModel 会让配额永不命中。
 - **缓存**:模型桶 key `quota:api_key:{id}:model:{model}`(总量桶 `quota:{type}:{id}` 加后缀),`usage-track` **无条件递增**(Lua 对不存在 key no-op,未配 limits 的模型零开销);`quota-cache.ts` 本体零改动。

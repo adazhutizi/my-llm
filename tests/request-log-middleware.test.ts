@@ -145,3 +145,28 @@ describe('requestLogMiddleware - GET /openai/v1/models listing exemption', () =>
     expect(mockDb.insert).not.toHaveBeenCalled();
   });
 });
+
+describe('requestLogMiddleware - multipart/form-data metadata capture', () => {
+  it('captures string fields verbatim and files as metadata (not raw bytes)', async () => {
+    // /images/edits 等表单类请求的 request_body 不再恒 null:字符串字段原样、
+    // 文件记 {__file,size,type} 元信息(文件内容不落库)。
+    const app = makeApp(auth, errorUsage);
+    const form = new FormData();
+    form.append('model', 'gpt-image-virt');
+    form.append('prompt', 'add a hat');
+    form.append('n', '2');
+    form.append('image[]', new File([new Uint8Array([1, 2, 3])], 'a.png', { type: 'image/png' }));
+    await app.request('/test', { method: 'POST', body: form });
+
+    expect(mockDb.insert).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const results = mockDb.insert.mock.results as any;
+    const detailValues = results[1].value.values.mock.calls[0][0];
+    expect(detailValues.requestBody).toEqual({
+      model: 'gpt-image-virt',
+      prompt: 'add a hat',
+      n: '2',
+      'image[]': [{ __file: 'a.png', size: 3, type: 'image/png' }],
+    });
+  });
+});

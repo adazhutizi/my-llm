@@ -86,8 +86,11 @@ export function getMonthReset(): Date {
  * Returns DEFAULT_MAX_TOKENS if all are absent or invalid.
  */
 export function extractMaxTokens(body: unknown, path: string): number {
-  // Image generation does not consume tokens
-  if (path.includes('/images/generations')) return 0;
+  // Image generation / edits do not consume tokens (per-image billing for the
+  // legacy series; gpt-image bills on the response's real usage, not an
+  // estimate). Covers /images/generations + /images/edits (variations is
+  // retired upstream but would land here too, harmlessly).
+  if (path.includes('/images/')) return 0;
 
   if (!body || typeof body !== 'object') return DEFAULT_MAX_TOKENS;
 

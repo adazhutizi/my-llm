@@ -40,6 +40,7 @@ function makeApp(auth: AuthContext) {
   app.use('*', quotaCheckMiddleware);
   app.post('/openai/v1/chat/completions', (c) => c.json({ ok: true }));
   app.post('/anthropic/v1/messages', (c) => c.json({ ok: true }));
+  app.post('/openai/v1/images/edits', (c) => c.json({ ok: true }));
   return app;
 }
 
@@ -352,6 +353,50 @@ describe('quotaCheckMiddleware - per-key model policy', () => {
 
     // catch-all paths (no model in body) must not be 403'd
     const res = await post(app, '/openai/v1/chat/completions', { max_tokens: 100 });
+    expect(res.status).toBe(200);
+  });
+});
+
+// ── multipart(/images/edits):model 在 form 字段里,json() 拿不到 ─────────
+// 不做 fallback 的话,edits 请求会整体绕过按 key 的模型限制名单(2026-12 补)。
+
+describe('quotaCheckMiddleware - multipart model policy', () => {
+  beforeEach(() => {
+    vi.mocked(getRateLimitConfig).mockResolvedValue(null as never);
+    vi.mocked(sumTokensUsed).mockResolvedValue(0);
+  });
+
+  function postForm(app: ReturnType<typeof makeApp>, model: string) {
+    const form = new FormData();
+    form.append('model', model);
+    form.append('prompt', 'add a hat');
+    form.append('image[]', new File([new Uint8Array([1, 2, 3])], 'a.png', { type: 'image/png' }));
+    return app.request('/openai/v1/images/edits', { method: 'POST', body: form });
+  }
+
+  it('rejects a multipart edits request for a model outside the allowlist (403 model_not_allowed)', async () => {
+    const auth: AuthContext = {
+      mode: 'user',
+      keyId: 1,
+      permissions: { modelPolicy: { mode: 'allow', models: ['gpt-image-virt'] } },
+    };
+    const app = makeApp(auth);
+
+    const blocked = await postForm(app, 'gpt-4o');
+    expect(blocked.status).toBe(403);
+    const body = await blocked.json() as any;
+    expect(body.error.code).toBe('model_not_allowed');
+  });
+
+  it('allows a multipart edits request for an allowlisted model', async () => {
+    const auth: AuthContext = {
+      mode: 'user',
+      keyId: 1,
+      permissions: { modelPolicy: { mode: 'allow', models: ['gpt-image-virt'] } },
+    };
+    const app = makeApp(auth);
+
+    const res = await postForm(app, 'gpt-image-virt');
     expect(res.status).toBe(200);
   });
 });

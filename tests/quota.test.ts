@@ -223,6 +223,14 @@ describe('extractMaxTokens', () => {
       extractMaxTokens({ max_tokens: 0, max_output_tokens: 3000 }, '/openai/v1/responses')
     ).toBe(3000);
   });
+
+  // Images 全家族(生成/编辑)不做 token 预估:旧系列按张计费,gpt-image 按
+  // 响应真实 usage 记账。/images/ 前缀匹配同时覆盖 edits(variations 上游
+  // 已退役,即便有客户端打过来也归 0 无害)。
+  it('returns 0 for images generations and edits paths', () => {
+    expect(extractMaxTokens({}, '/openai/v1/images/generations')).toBe(0);
+    expect(extractMaxTokens({}, '/openai/v1/images/edits')).toBe(0);
+  });
 });
 
 describe('buildQuotaChecks', () => {
