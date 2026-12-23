@@ -15,6 +15,12 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
+/**
+ * 列表页「今日配额」列（api-keys / apps / users）：按**固定额度**（baseLimits）
+ * 显示——临时额度不作为列表展示的上限，用量超固定额度照常红色过载（临时
+ * 宽限是执行层的，不掩盖监控信号；临时额度的实际生效值只在「查特定实体」
+ * 的配额对话框/用户侧栏呈现）。
+ */
 export function QuotaIndicator({ type, id }: QuotaIndicatorProps) {
   const [quota, setQuota] = useState<QuotaStatus | null>(null);
 
@@ -29,14 +35,16 @@ export function QuotaIndicator({ type, id }: QuotaIndicatorProps) {
   }
 
   const dailyTokens = Number(quota.usage.today.tokens);
-  const dailyPct = quota.usage.today.percentage;
-  const hasLimit = quota.limits.dailyTokens != null || quota.limits.monthlyTokens != null;
+  const baseDaily = quota.baseLimits?.dailyTokens ?? null;
+  const baseMonthly = quota.baseLimits?.monthlyTokens ?? null;
+  const hasLimit = baseDaily != null || baseMonthly != null;
 
   if (!hasLimit) {
     return <span className="text-xs text-muted-foreground">未配置</span>;
   }
 
-  const pct = dailyPct ?? 0;
+  // 百分比按固定额度现算（后端 percentage 是 effective 口径，不用于列表）
+  const pct = baseDaily != null && baseDaily > 0 ? Math.round((dailyTokens / baseDaily) * 100) : 0;
   const color = pct >= 100 ? 'bg-red-500' : pct >= 80 ? 'bg-yellow-500' : 'bg-green-500';
 
   return (
@@ -54,7 +62,7 @@ export function QuotaIndicator({ type, id }: QuotaIndicatorProps) {
       </div>
       <p className="text-xs text-muted-foreground">
         {formatTokens(dailyTokens)}
-        {quota.limits.dailyTokens != null && ` / ${formatTokens(quota.limits.dailyTokens)}`}
+        {baseDaily != null && ` / ${formatTokens(baseDaily)}`}
         <span className="text-muted-foreground/60"> tokens</span>
       </p>
     </div>
@@ -66,6 +74,9 @@ export function QuotaIndicator({ type, id }: QuotaIndicatorProps) {
  * 点击外层区域弹出完整配额对话框由调用方处理）。与 QuotaIndicator 同数据源
  * 同配色口径（≥100 红 / ≥80 黄 / 其余绿；窗口超限亦红），轨道底色适配深色
  * 侧栏。日/月各一行：配了对应限额才渲染进度条与百分比，未配只显示用量文字。
+ * 注意：这里刻意用 limits（effective，含临时额度）而非 baseLimits——侧栏是
+ * 「查特定实体（自己）」的场景，用户应看到实际生效上限与真实超限状态
+ *（与点开的配额对话框同口径）；列表批量场景（QuotaIndicator）才按固定额度。
  */
 export function QuotaProgressBar({ type, id }: QuotaIndicatorProps) {
   const [quota, setQuota] = useState<QuotaStatus | null>(null);

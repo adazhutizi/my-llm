@@ -608,8 +608,11 @@ export interface QuotaStatus {
   type: string;
   id: number;
   status: string;
-  /** 生效上限（已合并生效中的临时额度——展示按实际执行口径）。 */
+  /** 生效上限（已合并生效中的临时额度——「查特定实体」的展示用：配额对话框、用户侧栏）。 */
   limits: { dailyTokens: number | null; monthlyTokens: number | null };
+  /** 固定额度原值（rate_limits 表直查）——列表页「今日配额」列等批量展示用：
+   *  按固定额度显示，用量超固定额度照常红色过载，临时额度不掩盖监控信号。 */
+  baseLimits?: { dailyTokens: number | null; monthlyTokens: number | null };
   /** 当前临时额度配置；null = 无。 */
   tempLimit?: QuotaTempLimit | null;
   usage: {

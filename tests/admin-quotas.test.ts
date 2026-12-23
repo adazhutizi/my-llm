@@ -311,6 +311,46 @@ describe('temp-limit endpoints', () => {
     expect(clearQuotaBoost).toHaveBeenCalledWith('user', 8);
   });
 
+  it('GET /quotas/:type/:id returns baseLimits (fixed) alongside merged limits', async () => {
+    // 调用顺序：①目标存在性点查 ②rate_limits baseRow（直查表原值）
+    mockDb.select
+      .mockReturnValueOnce({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn(async () => [{ id: 8, status: 'active', username: '李锦良' }]),
+          }),
+        }),
+      })
+      .mockReturnValueOnce({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn(async () => [{ dailyTokens: 200_000_000, monthlyTokens: 3_000_000_000 }]),
+          }),
+        }),
+      });
+    // getRateLimitConfig 返回合并值（effective），getQuotaBoost 返回生效中的临时额度
+    vi.mocked(getRateLimitConfig).mockResolvedValue({
+      id: 1, targetType: 'user', targetId: 8, rpm: 60, qps: 10,
+      dailyTokens: 500_000_000, monthlyTokens: 3_000_000_000,
+    });
+    vi.mocked(sumTokensUsed).mockResolvedValue(0);
+    vi.mocked(getUsageByModelForKey).mockResolvedValue([]);
+    vi.mocked(getQuotaBoost).mockResolvedValue({
+      dailyTokens: 500_000_000, monthlyTokens: null,
+      startAt: null, expiresAt: '2099-01-01T16:00:00.000Z',
+      note: null, createdAt: '2026-12-23T10:00:00.000Z',
+    });
+
+    const app = makeApp();
+    const res = await app.request('/admin/quotas/users/8');
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    // limits = effective（含临时值）；baseLimits = rate_limits 表原值（列表页口径）
+    expect(body.limits.dailyTokens).toBe(500_000_000);
+    expect(body.baseLimits).toEqual({ dailyTokens: 200_000_000, monthlyTokens: 3_000_000_000 });
+  });
+
   it('GET /quotas/:type/:id exposes tempLimit alongside merged limits', async () => {
     vi.mocked(getRateLimitConfig).mockResolvedValue({
       id: 1, targetType: 'user', targetId: 8, rpm: 60, qps: 10,

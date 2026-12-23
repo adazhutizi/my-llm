@@ -449,6 +449,18 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
   // limits/percentage/exceededWindows 均按临时值，用户侧栏与配额对话框展示
   // 「实际未超」；概览批量端点刻意不合并，监控按固定额度显示超载信号）
   const limit = await getRateLimitConfig(resolved.type, id);
+  // 固定额度原值（直查 rate_limits 表，绕过合并）：列表页「今日配额」列等
+  // 非单实体详情场景按固定额度显示（超固定额度照常红色），临时额度只在
+  // 「查特定实体」的展示（配额对话框/用户侧栏）以 effective 呈现。
+  const [baseRow] = await db
+    .select({ dailyTokens: rateLimits.dailyTokens, monthlyTokens: rateLimits.monthlyTokens })
+    .from(rateLimits)
+    .where(and(eq(rateLimits.targetType, resolved.type), eq(rateLimits.targetId, id)))
+    .limit(1);
+  const baseLimits = {
+    dailyTokens: baseRow?.dailyTokens ?? null,
+    monthlyTokens: baseRow?.monthlyTokens ?? null,
+  };
   // 临时额度配置（展示用，含 active/scheduled/expired 状态；编辑表单的
   // 预填数据源是 /admin/rate-limits（直查表 = 原值），不受合并影响）
   const boost = await getQuotaBoost(resolved.type, id);
@@ -543,6 +555,7 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
     id,
     status: target.status,
     limits,
+    baseLimits,
     tempLimit,
     usage: {
       today: todayUsage,

@@ -342,7 +342,11 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnl
                   </div>
                   <div className="space-y-1">
                     <Label className="text-xs">截止日期（必填）</Label>
-                    <Input type="date" value={tempForm.expiresAt} onChange={(e) => setTempForm({ ...tempForm, expiresAt: e.target.value })} required />
+                    {/* 刻意不加原生 required：本输入框位于主表单 <form> 内，
+                        required 会在点「保存」（永久额度）时被浏览器原生校验
+                        阻塞提交——截止日期为空只该拦「设置临时额度」，校验在
+                        handleSetTempLimit 里做。 */}
+                    <Input type="date" value={tempForm.expiresAt} onChange={(e) => setTempForm({ ...tempForm, expiresAt: e.target.value })} />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
