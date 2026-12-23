@@ -170,3 +170,41 @@ describe('requestLogMiddleware - multipart/form-data metadata capture', () => {
     });
   });
 });
+
+describe('requestLogMiddleware - multipart content-type 大小写变体', () => {
+  it('treats MULTIPART/FORM-DATA (any case) as multipart — byte-safe path must not silently regress', async () => {
+    // HTTP 语义上 media type 大小写不敏感;判断若区分大小写,大写变体会走回
+    // json() 首读路径,二进制损坏悄悄回归。手工构造 multipart 原始字节以精确
+    // 控制 content-type 大小写(undici 编码 FormData 时总是生成小写)。
+    const app = makeApp(auth, errorUsage);
+    const boundary = 'testcase-boundary';
+    const enc = new TextEncoder();
+    const head = enc.encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\ngpt-image-virt\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="image"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`,
+    );
+    const png = new Uint8Array([0x89, 0x50]); // 二进制:size=2 证明字节保真
+    const tail = enc.encode(`\r\n--${boundary}--\r\n`);
+    const raw = new Uint8Array(head.length + png.length + tail.length);
+    raw.set(head);
+    raw.set(png, head.length);
+    raw.set(tail, head.length + png.length);
+
+    const res = await app.request('/test', {
+      method: 'POST',
+      headers: { 'content-type': `MULTIPART/FORM-DATA; boundary=${boundary}` },
+      body: raw,
+    });
+
+    expect(res.status).toBe(429); // handler 正常执行(makeApp 的 /test 返回 429)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const results = mockDb.insert.mock.results as any;
+    const detailValues = results[1].value.values.mock.calls[0][0];
+    // 走了 multipart 元信息路径(而非 json 失败 null),且 size=2(未膨胀)。
+    // 单值字段(非 image[] 重复)保持标量形态。
+    expect(detailValues.requestBody).toMatchObject({
+      model: 'gpt-image-virt',
+      image: { __file: 'a.png', size: 2, type: 'image/png' },
+    });
+  });
+});

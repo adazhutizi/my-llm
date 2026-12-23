@@ -46,7 +46,7 @@ export async function dedicatedProxyMiddleware(c: Context, next: Next) {
   // Best-effort: extract model name from request body for logging
   let requestModel = 'dedicated';
   let requestBodyParsed: unknown = null;
-  if ((c.req.header('content-type') || '').includes('multipart/form-data')) {
+  if ((c.req.header('content-type') || '').toLowerCase().includes('multipart/form-data')) {
     // multipart(如图像编辑):model 在 form 字段里,走 parseBody(字节缓存,
     // 无损)。requestBodyParsed 保持 null——估算回退不覆盖 images 路径,日志
     // 元信息已由 requestLog 落 request_details。

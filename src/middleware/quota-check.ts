@@ -76,7 +76,7 @@ export async function quotaCheckMiddleware(c: Context, next: Next) {
   // Only the model field is needed below (images paths estimate 0 tokens).
   // Hono caches the raw body text after the json() read, so re-parsing is safe.
   if (body === null) {
-    const contentType = c.req.header('content-type') || '';
+    const contentType = (c.req.header('content-type') || '').toLowerCase();
     if (contentType.includes('multipart/form-data')) {
       const form = await c.req.parseBody({ all: true }).catch(() => null);
       const m = form?.model;

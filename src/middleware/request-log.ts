@@ -182,7 +182,7 @@ export async function requestLogMiddleware(c: Context, next: Next) {
   // 损坏文件(PNG magic 0x89 必中)。parseBody 建立字节缓存后,后续一切派生
   // (quotaCheck 的 json() 失败→fallback parseBody、handler 透传)均无损。
   let requestBody: unknown = null;
-  const contentType = c.req.header('content-type') || '';
+  const contentType = (c.req.header('content-type') || '').toLowerCase();
   if (contentType.includes('multipart/form-data')) {
     try {
       const form = await c.req.parseBody({ all: true });
