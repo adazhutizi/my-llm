@@ -31,6 +31,7 @@ import type {
   LogRetentionConfig,
   SystemInfo,
   QuotaStatus,
+  QuotaOverview,
   UsageSummary,
   AnalysisStreamEvent,
   ReportOverview,
@@ -157,32 +158,34 @@ export async function getDashboardStats(): Promise<DashboardStats> {
   const rangeStart = new Date(beijingTodayStart().getTime() - 30 * 24 * 60 * 60 * 1000);
   const rangeQs = `startDate=${rangeStart.toISOString()}`;
 
-  // Fetch rolling 30-day stats (MySQL may return numbers as strings — coerce with Number())
-  const overview = await fetchUnwrap<{
-    totalTokens: number | string;
-    totalPromptTokens: number | string;
-    totalCompletionTokens: number | string;
-    totalCacheReadTokens?: number | string;
-    totalCacheCreationTokens?: number | string;
-    totalRequests: number | string;
-    totalErrors: number | string;
-  }>(`/usage/overview?${rangeQs}`);
+  // Today's stats use the Beijing-day boundary (UTC+8) so the window matches
+  // the quota "today" window, not UTC midnight (which is 08:00 CST and would
+  // miscount requests made 00:00–08:00 CST as yesterday).
+  const todayQs = `startDate=${beijingTodayStart().toISOString()}`;
+
+  // 30 天概览与今日概览互不依赖，并行发（原先串行 await 多付一个往返）。
+  // MySQL may return numbers as strings — coerce with Number() below.
+  const [overview, today] = await Promise.all([
+    fetchUnwrap<{
+      totalTokens: number | string;
+      totalPromptTokens: number | string;
+      totalCompletionTokens: number | string;
+      totalCacheReadTokens?: number | string;
+      totalCacheCreationTokens?: number | string;
+      totalRequests: number | string;
+      totalErrors: number | string;
+    }>(`/usage/overview?${rangeQs}`),
+    fetchUnwrap<{
+      totalTokens: number | string;
+      totalCacheReadTokens?: number | string;
+      totalCacheCreationTokens?: number | string;
+      totalRequests: number | string;
+      totalErrors?: number | string;
+    }>(`/usage/overview?${todayQs}`),
+  ]);
 
   const totalRequests = Number(overview.totalRequests);
   const totalErrors = Number(overview.totalErrors);
-
-  // Fetch today's stats — use the Beijing-day boundary (UTC+8) so the window
-  // matches the quota "today" window, not UTC midnight (which is 08:00 CST and
-  // would miscount requests made 00:00–08:00 CST as yesterday).
-  const todayQs = `startDate=${beijingTodayStart().toISOString()}`;
-  const today = await fetchUnwrap<{
-    totalTokens: number | string;
-    totalCacheReadTokens?: number | string;
-    totalCacheCreationTokens?: number | string;
-    totalRequests: number | string;
-    totalErrors?: number | string;
-  }>(`/usage/overview?${todayQs}`);
-
   const requestsTodayCount = Number(today.totalRequests);
   const errorsToday = Number(today.totalErrors ?? 0);
 
@@ -844,6 +847,13 @@ export function restoreTarget(type: 'api_keys' | 'users' | 'apps', id: number): 
 
 export function getQuotaStatus(type: 'api_keys' | 'users' | 'apps', id: number): Promise<QuotaStatus> {
   return fetchJSON(`/quotas/${type}/${id}`);
+}
+
+// 概览页配额卡片的批量数据源：一次返回所有配了限额的实体（不再受列表
+// 分页 pageSize 截断）及三窗口用量，取代逐实体 getQuotaStatus 的 N+1
+//（150 个请求 → 1 个）。百分比在页面端按后端同口径（Math.round）现算。
+export function getQuotaOverview(): Promise<QuotaOverview> {
+  return fetchUnwrap<QuotaOverview>('/quotas/overview');
 }
 
 // ── Per-entity Rate Limits ─────────────────────────────────────────────────

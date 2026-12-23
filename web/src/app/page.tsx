@@ -6,13 +6,10 @@ import {
   getDashboardStats,
   getUsageTrend,
   listLogs,
-  listApiKeys,
-  listUsers,
-  listApps,
   listUserGroups,
-  getQuotaStatus,
+  getQuotaOverview,
 } from '@/lib/api';
-import type { DashboardStats, UsagePoint, RequestLog, QuotaStatus, UserGroup } from '@/lib/types';
+import type { DashboardStats, UsagePoint, RequestLog, QuotaOverviewItem, UserGroup } from '@/lib/types';
 import { useAuth } from '@/lib/auth';
 import { AppLayout } from '@/components/layout';
 import { StatCard } from '@/components/stat-card';
@@ -47,11 +44,20 @@ interface QuotaCardItem {
   id: number;
   name: string;
   type: 'user' | 'app' | 'api_key';
-  quota: QuotaStatus;
+  // 批量概览端点（getQuotaOverview）的扁平结构：限额 + 三窗口用量。
+  // 百分比不再由后端单实体端点给出，页面端按同口径现算（见 pctOf）。
+  limits: QuotaOverviewItem['limits'];
+  usage: QuotaOverviewItem['usage'];
   // User-type cards only: the user's group, shown as a badge next to the name
   // and used by the group filter. undefined for api_key/app cards (no group).
   groupId?: number | null;
   groupName?: string | null;
+}
+
+// 窗口用量百分比——与后端 GET /quotas/:type/:id 的 Math.round 口径一致
+//（无限额/限额为 0 时无百分比，按 0 处理）。
+function pctOf(used: number, limit: number | null): number {
+  return limit != null && limit > 0 ? Math.round((used / limit) * 100) : 0;
 }
 
 // 点击配额卡片跳转日志页时预设的过滤字段（跨页「日志」跳转约定：/logs?<field>=<id>，
@@ -90,21 +96,18 @@ function formatTokens(n: number): string {
   return '0';
 }
 
-function QuotaCard({ id, name, type, quota, rank, groupName }: QuotaCardItem & { rank: number }) {
+function QuotaCard({ id, name, type, limits, usage, rank, groupName }: QuotaCardItem & { rank: number }) {
   const router = useRouter();
-  const dailyPct = quota.usage.today.percentage ?? 0;
-  const monthlyPct = quota.usage.month.percentage ?? 0;
-  const dailyTokens = Number(quota.usage.today.tokens);
-  const monthlyTokens = Number(quota.usage.month.tokens);
-  const lastMonthTokens = Number(quota.usage.lastMonth.tokens);
+  const dailyPct = pctOf(usage.today, limits.dailyTokens);
+  const monthlyPct = pctOf(usage.month, limits.monthlyTokens);
+  const dailyTokens = usage.today;
+  const monthlyTokens = usage.month;
+  const lastMonthTokens = usage.lastMonth;
   const dailyTone = quotaTone(dailyPct);
   const monthlyTone = quotaTone(monthlyPct);
   // 上月按当月月限额算占比（与本月同口径 Math.round），用于环比对比；
   // 无月限额时为 0，与本月块在无限额时的表现一致。
-  const lastMonthPct =
-    quota.limits.monthlyTokens != null && quota.limits.monthlyTokens > 0
-      ? Math.round((lastMonthTokens / quota.limits.monthlyTokens) * 100)
-      : 0;
+  const lastMonthPct = pctOf(lastMonthTokens, limits.monthlyTokens);
   const lastMonthTone = quotaTone(lastMonthPct);
   // 整卡可点：跳转日志页并预设该实体的过滤字段（/logs?userId=… / appId=… / apiKeyId=…）
   const goLogs = () => router.push(`/logs?${LOG_FIELD_BY_TYPE[type]}=${id}`);
@@ -156,7 +159,7 @@ function QuotaCard({ id, name, type, quota, rank, groupName }: QuotaCardItem & {
           <ProgressBar percentage={dailyPct} tone={dailyTone} />
           <p className="text-xs text-muted-foreground">
             {formatTokens(dailyTokens)}
-            {quota.limits.dailyTokens != null && ` / ${formatTokens(quota.limits.dailyTokens)}`}
+            {limits.dailyTokens != null && ` / ${formatTokens(limits.dailyTokens)}`}
             <span className="text-muted-foreground/60"> tokens</span>
           </p>
         </div>
@@ -169,7 +172,7 @@ function QuotaCard({ id, name, type, quota, rank, groupName }: QuotaCardItem & {
           <ProgressBar percentage={monthlyPct} tone={monthlyTone} />
           <p className="text-xs text-muted-foreground">
             {formatTokens(monthlyTokens)}
-            {quota.limits.monthlyTokens != null && ` / ${formatTokens(quota.limits.monthlyTokens)}`}
+            {limits.monthlyTokens != null && ` / ${formatTokens(limits.monthlyTokens)}`}
             <span className="text-muted-foreground/60"> tokens</span>
           </p>
         </div>
@@ -183,19 +186,19 @@ function QuotaCard({ id, name, type, quota, rank, groupName }: QuotaCardItem & {
           <ProgressBar percentage={lastMonthPct} tone={lastMonthTone} />
           <p className="text-xs text-muted-foreground">
             {formatTokens(lastMonthTokens)}
-            {quota.limits.monthlyTokens != null && ` / ${formatTokens(quota.limits.monthlyTokens)}`}
+            {limits.monthlyTokens != null && ` / ${formatTokens(limits.monthlyTokens)}`}
             <span className="text-muted-foreground/60"> tokens</span>
           </p>
         </div>
 
         <div className="text-xs text-muted-foreground pt-1 border-t">
           限额：{' '}
-          {quota.limits.dailyTokens
-            ? `日限额：${formatTokens(quota.limits.dailyTokens)} tokens`
+          {limits.dailyTokens
+            ? `日限额：${formatTokens(limits.dailyTokens)} tokens`
             : '日限额：无限制'}
           {' / '}
-          {quota.limits.monthlyTokens
-            ? `月限额：${formatTokens(quota.limits.monthlyTokens)} tokens`
+          {limits.monthlyTokens
+            ? `月限额：${formatTokens(limits.monthlyTokens)} tokens`
             : '月限额：无限制'}
         </div>
       </CardContent>
@@ -309,16 +312,17 @@ export default function OverviewPage() {
       setRefreshing(true);
     }
     try {
+      // 配额卡片走批量端点 getQuotaOverview（1 个请求返回全部配了限额的
+      // 实体 + 三窗口用量，服务端已按 group_admin 收口 apps/users/api_keys
+      // 范围），取代旧的 listUsers/listApiKeys/listApps + 逐实体
+      // getQuotaStatus N+1（150 个请求 × 各 3 个 SUM 查询，且列表分页
+      // pageSize=50 会把早期实体静默挤出卡片候选）。
       const results = await Promise.allSettled([
         getDashboardStats(),
         getUsageTrend({ period: '7d' }),
         listLogs({ page: 1, pageSize: 10 }),
-        listApiKeys({ page: 1, pageSize: 50 }),
-        listUsers({ page: 1, pageSize: 50 }),
-        // 分组管理员不发 apps 请求（端点对其 403）；Promise.resolve 占位保持
-        // 下方按索引读取的位置稳定。
-        isGroupAdmin ? Promise.resolve(null) : listApps({ page: 1, pageSize: 50 }),
         listUserGroups(),
+        getQuotaOverview(),
       ]);
 
       // Stats
@@ -336,76 +340,60 @@ export default function OverviewPage() {
         setRecentLogs(results[2].value.data);
       }
 
-      // Quota status for top entities
-      const quotaItems: QuotaCardItem[] = [];
-
-      const apiKeys =
-        results[3].status === 'fulfilled' ? results[3].value.data : [];
-      const users =
-        results[4].status === 'fulfilled' ? results[4].value.data : [];
-      // group_admin 时为占位 null（apps 请求被跳过）
-      const appsResult = results[5];
-      const apps =
-        appsResult.status === 'fulfilled' && appsResult.value ? appsResult.value.data : [];
       const groupList =
-        results[6].status === 'fulfilled' ? results[6].value : [];
+        results[3].status === 'fulfilled' ? results[3].value : [];
       setGroups(groupList);
 
-      const quotaPromises: Promise<void>[] = [];
-
-      for (const key of apiKeys) {
-        quotaPromises.push(
-          getQuotaStatus('api_keys', key.id).then((q) => {
-            quotaItems.push({ id: key.id, name: key.name, type: 'api_key', quota: q });
-          }),
+      // Quota cards: 批量端点只返回配了日/月限额的实体（filter 仅作防御），
+      // 排序不变：月用量降序 → 日用量降序 → 名称。
+      if (results[4].status === 'fulfilled') {
+        const overview = results[4].value;
+        const quotaItems: QuotaCardItem[] = [
+          ...overview.users.map((u): QuotaCardItem => ({
+            id: u.id,
+            name: u.name,
+            type: 'user',
+            limits: u.limits,
+            usage: u.usage,
+            groupId: u.groupId ?? null,
+            groupName:
+              u.groupId != null
+                ? groupList.find((g) => g.id === u.groupId)?.name ?? null
+                : null,
+          })),
+          ...overview.apiKeys.map((k): QuotaCardItem => ({
+            id: k.id,
+            name: k.name,
+            type: 'api_key',
+            limits: k.limits,
+            usage: k.usage,
+          })),
+          ...overview.apps.map((a): QuotaCardItem => ({
+            id: a.id,
+            name: a.name,
+            type: 'app',
+            limits: a.limits,
+            usage: a.usage,
+          })),
+        ];
+        setQuotaCards(
+          quotaItems
+            .filter(
+              (item) =>
+                item.limits.dailyTokens != null ||
+                item.limits.monthlyTokens != null,
+            )
+            .sort((a, b) => {
+              const aMonth = a.usage.month || 0;
+              const bMonth = b.usage.month || 0;
+              if (aMonth !== bMonth) return bMonth - aMonth;
+              const aToday = a.usage.today || 0;
+              const bToday = b.usage.today || 0;
+              if (aToday !== bToday) return bToday - aToday;
+              return a.name.localeCompare(b.name, 'zh');
+            }),
         );
       }
-      for (const user of users) {
-        quotaPromises.push(
-          getQuotaStatus('users', user.id).then((q) => {
-            const groupName =
-              user.groupId != null
-                ? groupList.find((g) => g.id === user.groupId)?.name ?? null
-                : null;
-            quotaItems.push({
-              id: user.id,
-              name: user.username,
-              type: 'user',
-              quota: q,
-              groupId: user.groupId ?? null,
-              groupName,
-            });
-          }),
-        );
-      }
-      for (const app of apps) {
-        quotaPromises.push(
-          getQuotaStatus('apps', app.id).then((q) => {
-            quotaItems.push({ id: app.id, name: app.name, type: 'app', quota: q });
-          }),
-        );
-      }
-
-      await Promise.allSettled(quotaPromises);
-      // Only show entities that have at least one quota limit configured,
-      // sorted by usage descending (monthly tokens → daily tokens → name)
-      setQuotaCards(
-        quotaItems
-          .filter(
-            (item) =>
-              item.quota.limits.dailyTokens != null ||
-              item.quota.limits.monthlyTokens != null,
-          )
-          .sort((a, b) => {
-            const aMonth = Number(a.quota.usage.month.tokens) || 0;
-            const bMonth = Number(b.quota.usage.month.tokens) || 0;
-            if (aMonth !== bMonth) return bMonth - aMonth;
-            const aToday = Number(a.quota.usage.today.tokens) || 0;
-            const bToday = Number(b.quota.usage.today.tokens) || 0;
-            if (aToday !== bToday) return bToday - aToday;
-            return a.name.localeCompare(b.name, 'zh');
-          }),
-      );
 
       // Set error only if critical data failed —— 仅首次加载；刷新失败保留旧数据
       if (initial && results[0].status === 'rejected') {
@@ -420,7 +408,9 @@ export default function OverviewPage() {
         setRefreshing(false);
       }
     }
-  }, [isGroupAdmin]);
+    // isGroupAdmin 不再参与数据加载（group_admin 的范围收口在批量端点内
+    // 完成，apps 也不再需要前端按角色跳过请求），仅用于渲染期下拉选项。
+  }, []);
 
   useEffect(() => {
     load(true);
@@ -653,7 +643,7 @@ export default function OverviewPage() {
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {visibleCards.map((item, idx) => (
-                <QuotaCard key={`${item.type}-${idx}`} {...item} rank={idx + 1} />
+                <QuotaCard key={`${item.type}-${item.id}`} {...item} rank={idx + 1} />
               ))}
             </div>
             {visibleCards.length === 0 && (

@@ -20,6 +20,7 @@ vi.mock('../src/services/quota.js', async () => {
   return {
     ...actual,
     sumTokensUsed: vi.fn(async () => 0),
+    sumTokensUsedByTarget: vi.fn(async () => new Map()),
     getRateLimitConfig: vi.fn(async () => null),
     getUsageByModelForKey: vi.fn(async () => []),
     // diagnoseQuotaWindows 必须单独 mock：真实现（...actual spread 进来的）
@@ -31,22 +32,155 @@ vi.mock('../src/services/quota.js', async () => {
 });
 
 import { adminQuotas } from '../src/routes/admin/quotas.js';
-import { sumTokensUsed, getRateLimitConfig, getUsageByModelForKey, diagnoseQuotaWindows } from '../src/services/quota.js';
+import { sumTokensUsed, sumTokensUsedByTarget, getRateLimitConfig, getUsageByModelForKey, diagnoseQuotaWindows } from '../src/services/quota.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
-function makeApp() {
+function makeApp(authOverride?: Partial<AuthContext>) {
   const app = new Hono();
   // Simulate admin auth
   app.use('*', (c, next) => {
-    c.set('auth', { mode: 'admin', keyId: 1 } as AuthContext);
+    c.set('auth', { mode: 'admin', keyId: 1, ...authOverride } as AuthContext);
     return next();
   });
   app.route('/admin', adminQuotas);
   return app;
 }
+
+// ── GET /admin/quotas/overview（批量配额概览，2026-12）──────────────────────
+// 概览页配额卡片的批量数据源。db.select 按端点内调用顺序分派：
+// admin 视角 = rate_limits → users → api_keys → apps；
+// group_admin 视角 = rate_limits → members(users.id) → users → api_keys（apps 不查）。
+function selectChain(rows: unknown[]) {
+  return {
+    from: vi.fn().mockReturnValue({
+      where: vi.fn().mockResolvedValue(rows),
+    }),
+  };
+}
+
+describe('GET /admin/quotas/overview', () => {
+  it('returns all limited entities with batched usage for admin', async () => {
+    // rate_limits：user 8（李锦良）、api_key 5、app 2 各一行 + 一行 global
+    //（target_id NULL，无实体卡片，必须跳过）+ 一行悬空 user 999（实体已删，
+    // 身份查不到 → 不返回，悬空行无害留存）。
+    mockDb.select
+      .mockReturnValueOnce(selectChain([
+        { targetType: 'user', targetId: 8, dailyTokens: 800000000, monthlyTokens: 5000000000 },
+        { targetType: 'api_key', targetId: 5, dailyTokens: 10000, monthlyTokens: null },
+        { targetType: 'app', targetId: 2, dailyTokens: null, monthlyTokens: 100000 },
+        { targetType: 'global', targetId: null, dailyTokens: 1, monthlyTokens: 2 },
+        { targetType: 'user', targetId: 999, dailyTokens: 5, monthlyTokens: 6 },
+      ]))
+      .mockReturnValueOnce(selectChain([
+        { id: 8, username: '李锦良', groupId: 3 },
+      ]))
+      .mockReturnValueOnce(selectChain([
+        { id: 5, name: 'k1' },
+      ]))
+      .mockReturnValueOnce(selectChain([
+        { id: 2, name: 'app1' },
+      ]));
+
+    vi.mocked(sumTokensUsedByTarget).mockImplementation(async (type) => {
+      if (type === 'user') return new Map([[8, { today: 10, month: 200, lastMonth: 50 }]]);
+      if (type === 'api_key') return new Map([[5, { today: 1, month: 2, lastMonth: 3 }]]);
+      return new Map(); // app 无用量 → 全 0 回退
+    });
+
+    const app = makeApp();
+    const res = await app.request('/admin/quotas/overview');
+
+    // 两段字面量路由命中（若被 /quotas/:type/:id 捕获会变成 400 invalid_type
+    // 或 400 invalid_id——字面量注册在前是本端点成立的前提）。
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.data.users).toHaveLength(1);
+    expect(body.data.users[0]).toEqual({
+      id: 8,
+      name: '李锦良',
+      groupId: 3,
+      limits: { dailyTokens: 800000000, monthlyTokens: 5000000000 },
+      usage: { today: 10, month: 200, lastMonth: 50 },
+    });
+    expect(body.data.apiKeys).toEqual([
+      { id: 5, name: 'k1', limits: { dailyTokens: 10000, monthlyTokens: null }, usage: { today: 1, month: 2, lastMonth: 3 } },
+    ]);
+    // app 无用量记录 → usage 全 0（而非缺字段）
+    expect(body.data.apps).toEqual([
+      { id: 2, name: 'app1', limits: { dailyTokens: null, monthlyTokens: 100000 }, usage: { today: 0, month: 0, lastMonth: 0 } },
+    ]);
+    // 批量聚合三类型各一次（替代逐实体 × 3 窗口）
+    expect(sumTokensUsedByTarget).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns 403 for key-login user role (prefix allowlist would otherwise pass GET)', async () => {
+    const app = makeApp({ adminRole: 'user' } as Partial<AuthContext>);
+    const res = await app.request('/admin/quotas/overview');
+
+    expect(res.status).toBe(403);
+    expect(mockDb.select).not.toHaveBeenCalled();
+  });
+
+  it('scopes group_admin to group members: users by group, api_keys by member owner, apps empty', async () => {
+    // 调用顺序：rate_limits → members（api_key 归属过滤的成员 id 集）→
+    // users 身份 → api_keys 身份；apps 不发查询。
+    mockDb.select
+      .mockReturnValueOnce(selectChain([
+        { targetType: 'user', targetId: 8, dailyTokens: 100, monthlyTokens: null },
+        { targetType: 'user', targetId: 9, dailyTokens: 100, monthlyTokens: null },
+        { targetType: 'api_key', targetId: 5, dailyTokens: 100, monthlyTokens: null },
+        { targetType: 'app', targetId: 2, dailyTokens: 100, monthlyTokens: null },
+      ]))
+      .mockReturnValueOnce(selectChain([{ id: 8 }])) // 成员 = 组 3 内的 user 8
+      .mockReturnValueOnce(selectChain([
+        { id: 8, username: '李锦良', groupId: 3 },
+        // user 9 不在辖组——真实查询的 WHERE groupId IN (...) 会排除它，
+        // 这里直接不返回，模拟过滤后的结果集
+      ]))
+      .mockReturnValueOnce(selectChain([
+        { id: 5, name: 'k1' },
+      ]));
+
+    vi.mocked(sumTokensUsedByTarget).mockResolvedValue(new Map());
+
+    const app = makeApp({ adminRole: 'group_admin', adminGroupIds: [3] } as Partial<AuthContext>);
+    const res = await app.request('/admin/quotas/overview');
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.data.users).toHaveLength(1);
+    expect(body.data.users[0].id).toBe(8);
+    expect(body.data.apiKeys).toHaveLength(1);
+    expect(body.data.apiKeys[0].id).toBe(5);
+    // 应用不属分组成员数据 → 恒空（且未发起 apps 查询）
+    expect(body.data.apps).toEqual([]);
+    expect(mockDb.select).toHaveBeenCalledTimes(4);
+  });
+
+  it('returns empty api_keys for group_admin with no assigned groups (no dangling inArray)', async () => {
+    mockDb.select
+      .mockReturnValueOnce(selectChain([
+        { targetType: 'api_key', targetId: 5, dailyTokens: 100, monthlyTokens: null },
+      ]))
+      // members 不查（空辖组短路）；users 无配额行不发查询；
+      // api_keys 短路空数组（memberIds=[] → 恒空），也不发查询
+      ;
+    vi.mocked(sumTokensUsedByTarget).mockResolvedValue(new Map());
+
+    const app = makeApp({ adminRole: 'group_admin', adminGroupIds: [] } as Partial<AuthContext>);
+    const res = await app.request('/admin/quotas/overview');
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.data.apiKeys).toEqual([]);
+    expect(body.data.users).toEqual([]);
+    expect(body.data.apps).toEqual([]);
+    expect(mockDb.select).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('POST /admin/:type/:id/restore', () => {
   it('returns 404 when target not found', async () => {

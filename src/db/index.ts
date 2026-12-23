@@ -19,7 +19,8 @@ export function initDatabase(): MySql2Database<Schema> {
     password: cfg.password,
     database: cfg.database,
     waitForConnections: true,
-    connectionLimit: 10,
+    // 可选 env DB_POOL_SIZE（默认 10；1~200，见 config/schema.ts）。
+    connectionLimit: cfg.poolSize,
     enableKeepAlive: true,
     // Serialize raw Date params (sql-template placeholders) to UTC wall-clock.
     // Only affects `sql\`...\`` values bound as Date; drizzle's timestamp

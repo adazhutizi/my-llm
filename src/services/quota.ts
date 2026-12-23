@@ -1,4 +1,4 @@
-import { eq, and, gte, lt, sql } from 'drizzle-orm';
+import { eq, and, gte, lt, sql, isNotNull } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import { rateLimits, usageRecords, users, apiKeys, apps } from '../db/schema.js';
 import type { AuthContext } from '../middleware/auth.js';
@@ -168,6 +168,52 @@ export async function sumTokensUsed(
     .where(and(...conditions));
 
   return Number(result?.total ?? 0);
+}
+
+/**
+ * Batched quota-window usage for GET /admin/quotas/overview: one
+ * CASE-aggregated query per target type returns today/month/lastMonth tokens
+ * for ALL targets at once, replacing the per-entity 3-window queries the old
+ * overview frontend made (N+1: 150 requests × 3 SUM queries → 1 endpoint).
+ *
+ * Window bounds are byte-for-byte the same helpers sumTokensUsed uses
+ * (Beijing day/month boundaries), and the metric is the same SUM(total_tokens)
+ * — the overview cards can never drift from quota enforcement. The scan
+ * filters record_time >= prevMonthStart and walks the whole (small,
+ * hour-aggregated) usage_records table; measured ~125ms at 40k rows, no
+ * extra index needed (and none helps: record_time leads no index).
+ */
+export async function sumTokensUsedByTarget(
+  type: QuotaTargetType,
+): Promise<Map<number, { today: number; month: number; lastMonth: number }>> {
+  const db = getDb();
+  const column = usageRecords[quotaTargetColumn(type)];
+  const dayStart = getDayStart();
+  const monthStart = getMonthStart();
+  const prevMonthStart = getPrevMonthStart();
+
+  const rows = await db
+    .select({
+      targetId: column,
+      today: sql<string>`COALESCE(SUM(CASE WHEN ${usageRecords.recordTime} >= ${dayStart} THEN ${usageRecords.totalTokens} ELSE 0 END), 0)`,
+      month: sql<string>`COALESCE(SUM(CASE WHEN ${usageRecords.recordTime} >= ${monthStart} THEN ${usageRecords.totalTokens} ELSE 0 END), 0)`,
+      lastMonth: sql<string>`COALESCE(SUM(CASE WHEN ${usageRecords.recordTime} >= ${prevMonthStart} AND ${usageRecords.recordTime} < ${monthStart} THEN ${usageRecords.totalTokens} ELSE 0 END), 0)`,
+    })
+    .from(usageRecords)
+    .where(and(isNotNull(column), gte(usageRecords.recordTime, prevMonthStart)))
+    .groupBy(column);
+
+  const map = new Map<number, { today: number; month: number; lastMonth: number }>();
+  for (const row of rows) {
+    // userId/appId 列可空（WHERE IS NOT NULL 已排除），类型层面再收窄一次
+    if (row.targetId == null) continue;
+    map.set(row.targetId, {
+      today: Number(row.today ?? 0),
+      month: Number(row.month ?? 0),
+      lastMonth: Number(row.lastMonth ?? 0),
+    });
+  }
+  return map;
 }
 
 /**

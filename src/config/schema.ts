@@ -98,6 +98,11 @@ export const configSchema = z.object({
     user: z.string().default('root'),
     password: z.string(),
     database: z.string().default('llm_gateway'),
+    // mysql2 连接池大小（connectionLimit）。默认 10 够单实例管理后台用；
+    // 概览页这类批量端点并发聚合、或多副本共库时可在 env 调高。上限 200
+    // 兜底防误配打爆 MySQL max_connections（默认 151，多副本 × poolSize
+    // 须整库统筹）。
+    poolSize: z.number().int().min(1).max(200).default(10),
   }),
 
   log: z.object({

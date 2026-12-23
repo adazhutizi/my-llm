@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
-import { eq } from 'drizzle-orm';
+import { eq, and, or, inArray, isNotNull, sql } from 'drizzle-orm';
 import { getDb } from '../../db/index.js';
-import { apiKeys, users, apps } from '../../db/schema.js';
+import { apiKeys, users, apps, rateLimits } from '../../db/schema.js';
 import {
   sumTokensUsed,
+  sumTokensUsedByTarget,
   getRateLimitConfig,
   getUsageByModelForKey,
   getDayStart,
@@ -55,6 +56,159 @@ function resolveTarget(param: string): {
     default: return null;
   }
 }
+
+// ── GET /quotas/overview ─────────────────────────────────────────────────────
+// 概览页配额卡片的批量数据源（2026-12）：一次返回所有配了日/月限额的实体及
+// 三窗口（今日/本月/上月）用量，取代前端逐实体 GET /quotas/:type/:id 的
+// N+1（150 个请求 × 各 3 个 SUM 查询挤 10 连接池 ≈ 10s → 1 请求 ~7 查询
+// <0.5s）。卡片候选 = rate_limits 里配了限额的全部实体——不再受列表接口
+// pageSize=50 截断（生产 71 用户/131 密钥时，早期实体被 created_at DESC
+// 分页静默挤出概览页，李锦良案例）。
+// 本路由是两段字面量，必须注册在 GET /quotas/:type/:id 之前才能命中
+// （hono 按注册顺序匹配，':type' 会捕获 'overview'）。
+adminQuotas.get('/quotas/overview', async (c) => {
+  const auth = c.get('auth');
+  const role = auth?.adminRole;
+
+  // 密钥登录 user 无概览页（AppLayout 重定向 /api-keys，侧栏进度条走单实体
+  // 端点不受影响）。VIEWER_ALLOWED 的 /admin/quotas 前缀 GET 规则会放行
+  // user，这里显式拒——批量端点返回全量实体配额，不属于「查自己」范围。
+  if (role === 'user') {
+    return c.json({ error: '密钥登录账户无概览页' }, 403);
+  }
+
+  // group_admin 收口到辖组成员：users 按分组过滤、api_keys 按属主是否成员
+  // 过滤、apps 不返回（应用不属分组成员数据，与前端旧口径一致）。
+  const groupIds = role === 'group_admin' ? auth!.adminGroupIds ?? [] : undefined;
+
+  const db = getDb();
+
+  // 1. 全部配了限额的行（行数 = 配额实体数，百级；global 行 target_id 为
+  //    NULL，跳过——它没有实体卡片）。
+  const limitRows = await db
+    .select({
+      targetType: rateLimits.targetType,
+      targetId: rateLimits.targetId,
+      dailyTokens: rateLimits.dailyTokens,
+      monthlyTokens: rateLimits.monthlyTokens,
+    })
+    .from(rateLimits)
+    .where(or(isNotNull(rateLimits.dailyTokens), isNotNull(rateLimits.monthlyTokens)));
+
+  const idsByType: Record<'user' | 'api_key' | 'app', number[]> = {
+    user: [], api_key: [], app: [],
+  };
+  const limitsById: Record<'user' | 'api_key' | 'app', Map<number, { dailyTokens: number | null; monthlyTokens: number | null }>> = {
+    user: new Map(), api_key: new Map(), app: new Map(),
+  };
+  for (const row of limitRows) {
+    if (row.targetType === 'global' || row.targetId == null) continue;
+    idsByType[row.targetType].push(row.targetId);
+    limitsById[row.targetType].set(row.targetId, {
+      dailyTokens: row.dailyTokens,
+      monthlyTokens: row.monthlyTokens,
+    });
+  }
+
+  // 2. 身份信息（名称/分组）。rate_limits 行指向的实体可能已删除——身份
+  //    查不到即不返回该卡片（悬空配额行留在表里无害）。
+  //    group_admin 的 api_keys 过滤需要成员 id 集（空辖组 → 恒空，不发查询）。
+  let memberIds: number[] | undefined;
+  if (groupIds !== undefined && idsByType.api_key.length > 0) {
+    if (groupIds.length === 0) {
+      memberIds = [];
+    } else {
+      const memberRows = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(inArray(users.groupId, groupIds));
+      memberIds = memberRows.map((r) => r.id);
+    }
+  }
+
+  const userRows = idsByType.user.length
+    ? await db
+        .select({ id: users.id, username: users.username, groupId: users.groupId })
+        .from(users)
+        .where(
+          and(
+            inArray(users.id, idsByType.user),
+            // group_admin：只保留辖组成员（成员换组即时生效，无快照）
+            groupIds === undefined
+              ? undefined
+              : groupIds.length === 0
+                ? sql`false`
+                : inArray(users.groupId, groupIds),
+          ),
+        )
+    : [];
+
+  const keyRows =
+    idsByType.api_key.length && memberIds !== undefined && memberIds.length === 0
+      ? // group_admin 无辖组成员 → 恒空（inArray(col, []) 不可靠，显式短路）
+        []
+      : idsByType.api_key.length
+        ? await db
+            .select({ id: apiKeys.id, name: apiKeys.name })
+            .from(apiKeys)
+            .where(
+              and(
+                inArray(apiKeys.id, idsByType.api_key),
+                memberIds === undefined
+                  ? undefined
+                  : inArray(apiKeys.userId, memberIds),
+              ),
+            )
+        : [];
+
+  // apps：group_admin 不返回（见上）；管理员原样。
+  const appRows =
+    groupIds !== undefined
+      ? []
+      : idsByType.app.length
+        ? await db
+            .select({ id: apps.id, name: apps.name })
+            .from(apps)
+            .where(inArray(apps.id, idsByType.app))
+        : [];
+
+  // 3. 三类型批量用量（各一个 CASE 聚合查询，并行）。
+  const [usageByUser, usageByKey, usageByApp] = await Promise.all([
+    sumTokensUsedByTarget('user'),
+    sumTokensUsedByTarget('api_key'),
+    sumTokensUsedByTarget('app'),
+  ]);
+
+  const NO_USAGE = { today: 0, month: 0, lastMonth: 0 };
+  const assemble = (
+    rows: Array<{ id: number }>,
+    type: 'user' | 'api_key' | 'app',
+    usage: Map<number, { today: number; month: number; lastMonth: number }>,
+    nameOf: (row: { id: number }) => string,
+    extra?: (row: { id: number }) => Record<string, unknown>,
+  ) =>
+    rows.map((row) => ({
+      id: row.id,
+      name: nameOf(row),
+      ...(extra ? extra(row) : {}),
+      limits: limitsById[type].get(row.id) ?? { dailyTokens: null, monthlyTokens: null },
+      usage: usage.get(row.id) ?? NO_USAGE,
+    }));
+
+  return c.json({
+    data: {
+      users: assemble(userRows, 'user', usageByUser, (r) => {
+        const row = r as { id: number; username: string; groupId: number | null };
+        return row.username;
+      }, (r) => {
+        const row = r as { id: number; username: string; groupId: number | null };
+        return { groupId: row.groupId };
+      }),
+      apiKeys: assemble(keyRows, 'api_key', usageByKey, (r) => (r as { id: number; name: string }).name),
+      apps: assemble(appRows, 'app', usageByApp, (r) => (r as { id: number; name: string }).name),
+    },
+  });
+});
 
 // ── POST /:type/:id/restore ─────────────────────────────────────────────────
 

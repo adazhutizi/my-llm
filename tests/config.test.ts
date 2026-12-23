@@ -24,4 +24,20 @@ describe('Config', () => {
     expect(config.port).toBe(8080);
   });
 
+  it('should default db pool size to 10 and read DB_POOL_SIZE from env', async () => {
+    const { loadConfig } = await import('../src/config/index.js');
+    expect(loadConfig().db.poolSize).toBe(10);
+
+    vi.resetModules();
+    process.env.DB_POOL_SIZE = '32';
+    const { loadConfig: reload } = await import('../src/config/index.js');
+    expect(reload().db.poolSize).toBe(32);
+  });
+
+  it('should reject out-of-range DB_POOL_SIZE', async () => {
+    process.env.DB_POOL_SIZE = '9999';
+    const { loadConfig } = await import('../src/config/index.js');
+    expect(() => loadConfig()).toThrow();
+  });
+
 });

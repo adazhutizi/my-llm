@@ -15,6 +15,7 @@ export function loadConfig(): Config {
       user: process.env.DB_USER || 'root',
       password: process.env.DB_PASSWORD || '',
       database: process.env.DB_NAME || 'llm_gateway',
+      poolSize: parseInt(process.env.DB_POOL_SIZE || '10', 10),
     },
 
     log: {

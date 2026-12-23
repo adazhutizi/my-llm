@@ -574,6 +574,23 @@ export interface QuotaWindowDiagnosis {
   resetsAt: string;
 }
 
+/** GET /admin/quotas/overview 的实体项：配了日/月限额的实体及其三窗口用量。 */
+export interface QuotaOverviewItem {
+  id: number;
+  name: string;
+  /** 仅 users 类型返回：用户分组（分组过滤下拉与卡片 badge 用）。 */
+  groupId?: number | null;
+  limits: { dailyTokens: number | null; monthlyTokens: number | null };
+  usage: { today: number; month: number; lastMonth: number };
+}
+
+/** 概览页配额卡片的批量数据源（取代逐实体 getQuotaStatus 的 N+1）。 */
+export interface QuotaOverview {
+  users: QuotaOverviewItem[];
+  apiKeys: QuotaOverviewItem[];
+  apps: QuotaOverviewItem[];
+}
+
 export interface QuotaStatus {
   type: string;
   id: number;
