@@ -293,7 +293,11 @@ describe('images generation token usage tracking', () => {
 
 // ── /openai/v1/images/edits(multipart 透传)──────────────────────────────
 
-function png(name: string, bytes: number[]): File {
+// 真二进制(含 ≥0x80 字节 + PNG magic 0x89):一旦 body 被 text()/json() 首读,
+// UTF-8 往返会把 0x89 变成 EF BF BD(U+FFFD)——用默认二进制钉死字节保真。
+const PNG_MAGIC_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xc2, 0x80, 0x00];
+
+function png(name: string, bytes: number[] = PNG_MAGIC_BYTES): File {
   return new File([new Uint8Array(bytes)], name, { type: 'image/png' });
 }
 
@@ -527,7 +531,7 @@ describe('images edits full middleware chain', () => {
     form.append('model', model);
     form.append('prompt', 'add a hat');
     form.append('n', '2');
-    form.append('image[]', png('a.png', [1, 2, 3]));
+    form.append('image[]', png('a.png')); // 默认真二进制(PNG magic)
     return form;
   }
 
@@ -562,7 +566,8 @@ describe('images edits full middleware chain', () => {
     expect(upstream.url).toBe('https://upstream.example.com/v1/images/edits');
     expect(upstream.body.get('model')).toBe('text-embedding-3-real');
     expect((upstream.body.getAll('image[]')[0] as File).name).toBe('a.png');
-    // ② 日志:usage 已设 → 两表落库,请求体是元信息而非 null
+    // ② 日志:usage 已设 → 两表落库,请求体是元信息而非 null;File.size 是
+    //    真值(字节保真——若 text() 首读损坏,size 会从 12 膨胀)
     expect(mockDb.insert).toHaveBeenCalledTimes(2);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const results = mockDb.insert.mock.results as any;
@@ -570,8 +575,12 @@ describe('images edits full middleware chain', () => {
     expect(detailValues.requestBody).toMatchObject({
       model: 'gpt-image-virt',
       n: '2',
-      'image[]': [{ __file: 'a.png', size: 3, type: 'image/png' }],
+      'image[]': [{ __file: 'a.png', size: 12, type: 'image/png' }],
     });
+    // ②b 字节保真:上游收到的 File 内容与原始 PNG magic 逐字节一致
+    //    (UTF-8 往返损坏时 0x89 → EF BF BD,首个字节就会对不上)
+    const upFile = upstream.body.getAll('image[]')[0] as File;
+    expect([...new Uint8Array(await upFile.arrayBuffer())]).toEqual(PNG_MAGIC_BYTES);
     // ③ usage(token + 张数)供记账
     expect(captured[0]).toMatchObject({ promptTokens: 90, completionTokens: 4160, imageCount: 2, isError: false });
   });

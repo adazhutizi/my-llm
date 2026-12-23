@@ -175,31 +175,33 @@ export async function persistRequestLog(
 
 export async function requestLogMiddleware(c: Context, next: Next) {
   // ── Pre-response: capture request body ─────────────────────────────────
+  // ⚠️ multipart 的首读必须是 parseBody(内部走 arrayBuffer 缓存原始字节)。
+  // 本中间件挂在链最前,若对 multipart 先 json()/text(),Hono 会把原始字节按
+  // UTF-8 解码成字符串缓存——二进制(图像编辑的图片文件)中的非法 UTF-8 序列
+  // 被 U+FFFD 替换后**永久丢失**,后续 handler/dedicated 透传发往上游的都是
+  // 损坏文件(PNG magic 0x89 必中)。parseBody 建立字节缓存后,后续一切派生
+  // (quotaCheck 的 json() 失败→fallback parseBody、handler 透传)均无损。
   let requestBody: unknown = null;
-  try {
-    requestBody = await c.req.json();
-  } catch {
-    // Body isn't JSON or doesn't exist – that's fine. multipart/form-data
-    // (e.g. /images/edits, or any form-style request a dedicated key forwards)
-    // falls through to a metadata-only capture below so the log row keeps the
-    // model/prompt/n fields instead of a bare null. Hono caches the raw body
-    // text after the first read, so this parse doesn't race the handler's own
-    // parseBody().
+  const contentType = c.req.header('content-type') || '';
+  if (contentType.includes('multipart/form-data')) {
     try {
-      const contentType = c.req.header('content-type') || '';
-      if (contentType.includes('multipart/form-data')) {
-        const form = await c.req.parseBody({ all: true });
-        const fileMeta = (v: string | File) =>
-          v instanceof File ? { __file: v.name, size: v.size, type: v.type } : v;
-        requestBody = Object.fromEntries(
-          Object.entries(form).map(([k, v]) => [
-            k,
-            Array.isArray(v) ? v.map(fileMeta) : fileMeta(v),
-          ]),
-        );
-      }
+      const form = await c.req.parseBody({ all: true });
+      const fileMeta = (v: string | File) =>
+        v instanceof File ? { __file: v.name, size: v.size, type: v.type } : v;
+      requestBody = Object.fromEntries(
+        Object.entries(form).map(([k, v]) => [
+          k,
+          Array.isArray(v) ? v.map(fileMeta) : fileMeta(v),
+        ]),
+      );
     } catch {
       // best-effort — a null request_body is acceptable
+    }
+  } else {
+    try {
+      requestBody = await c.req.json();
+    } catch {
+      // Body isn't JSON or doesn't exist – that's fine
     }
   }
 

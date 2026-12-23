@@ -146,3 +146,50 @@ describe('dedicatedProxyMiddleware (一对一透传)', () => {
     expect(res.status).toBe(500);
   });
 });
+
+// ── multipart(图像编辑)字节保真透传 ─────────────────────────────────────
+// text() 读 body 会把二进制按 UTF-8 解码(U+FFFD 替换后重编码),发往上游的
+// 图片文件即损坏;必须 arrayBuffer() 原样字节透传(2026-12 修)。
+
+describe('dedicatedProxyMiddleware - multipart binary passthrough', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('forwards a multipart edits request as raw bytes (PNG magic survives)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [{ b64_json: 'x' }], usage: { input_tokens: 90, output_tokens: 4160 } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const app = buildApp(dedicatedAuth);
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xc2, 0x80, 0x00]);
+    const fd = new FormData();
+    fd.append('model', 'gpt-image-x');
+    fd.append('image[]', new File([pngBytes], 'a.png', { type: 'image/png' }));
+
+    const res = await app.request('/v1/images/edits', { method: 'POST', body: fd });
+    expect(res.status).toBe(200);
+
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.body).toBeInstanceOf(ArrayBuffer);
+    // 逐字节搜索 PNG magic(0x89 'P' 'N' 'G')——text() 损坏时 0x89 会膨胀成
+    // EF BF BD(U+FFFD),magic 序列对不上。不用 TextDecoder:Node 的 latin1
+    // 实为 windows-1252(0x89→U+2030),字符串比较易踩映射坑。
+    const bytes = new Uint8Array(init.body as ArrayBuffer);
+    const hasPngMagic = Array.from(bytes).some(
+      (_, i) => bytes[i] === 0x89 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x4e && bytes[i + 3] === 0x47,
+    );
+    expect(hasPngMagic).toBe(true);
+    // 透传的 multipart content-type 原样保留(客户端 boundary 与字节一致)
+    const headers = init.headers as Record<string, string>;
+    const ctKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-type');
+    expect(ctKey && headers[ctKey]).toContain('multipart/form-data');
+  });
+});

@@ -46,13 +46,27 @@ export async function dedicatedProxyMiddleware(c: Context, next: Next) {
   // Best-effort: extract model name from request body for logging
   let requestModel = 'dedicated';
   let requestBodyParsed: unknown = null;
-  try {
-    const bodyText = await c.req.text();
-    const parsed = JSON.parse(bodyText);
-    requestModel = parsed.model ?? 'dedicated';
-    requestBodyParsed = parsed;
-  } catch {
-    // Non-JSON body or missing model — keep 'dedicated'
+  if ((c.req.header('content-type') || '').includes('multipart/form-data')) {
+    // multipart(如图像编辑):model 在 form 字段里,走 parseBody(字节缓存,
+    // 无损)。requestBodyParsed 保持 null——估算回退不覆盖 images 路径,日志
+    // 元信息已由 requestLog 落 request_details。
+    try {
+      const form = await c.req.parseBody({ all: true });
+      const m = form.model;
+      const model = (Array.isArray(m) ? m[0] : m) ?? 'dedicated';
+      if (typeof model === 'string') requestModel = model;
+    } catch {
+      // Malformed form — keep 'dedicated'
+    }
+  } else {
+    try {
+      const bodyText = await c.req.text();
+      const parsed = JSON.parse(bodyText);
+      requestModel = parsed.model ?? 'dedicated';
+      requestBodyParsed = parsed;
+    } catch {
+      // Non-JSON body or missing model — keep 'dedicated'
+    }
   }
 
   // 1. Transparent proxy — forward original path as-is
@@ -140,10 +154,15 @@ export async function dedicatedProxyMiddleware(c: Context, next: Next) {
     keepalive: false,
   };
 
-  // Attach body for non-GET/HEAD requests
-  // Use c.req.text() which reuses Hono's cached body parse
+  // Attach body for non-GET/HEAD requests.
+  // ⚠️ 必须用 arrayBuffer() 而非 text():text() 把原始字节按 UTF-8 解码,
+  // multipart 里的二进制文件(图像编辑的图片)会被 U+FFFD 替换后再重编码,
+  // 发往上游的文件即损坏(PNG magic 0x89 必中)。JSON 请求从缓存的 text 派生
+  // 字节(合法 UTF-8 无损),与原先 text() 透传逐字节一致;「不改 body」不变量
+  // 更严格(逐字节原样),content-length 由 fetch 按 byteLength 自动设置。
+  // ArrayBuffer 不可变,stale keep-alive 重试复用安全。
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
-    fetchOpts.body = await c.req.text();
+    fetchOpts.body = await c.req.arrayBuffer();
   }
 
   logger.info({ upstreamUrl, method: c.req.method }, 'Dedicated proxy forwarding');
