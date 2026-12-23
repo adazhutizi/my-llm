@@ -31,8 +31,23 @@ vi.mock('../src/services/quota.js', async () => {
   };
 });
 
+// Mock quota-boost：纯函数（normalizeBoostWindow/boostStatus）保留真实现
+//（校验矩阵才有意义），Redis CRUD mock 掉。
+vi.mock('../src/services/quota-boost.js', async () => {
+  const actual = await vi.importActual<typeof import('../src/services/quota-boost.js')>(
+    '../src/services/quota-boost.js'
+  );
+  return {
+    ...actual,
+    getQuotaBoost: vi.fn(async () => null),
+    setQuotaBoost: vi.fn(async () => {}),
+    clearQuotaBoost: vi.fn(async () => true),
+  };
+});
+
 import { adminQuotas } from '../src/routes/admin/quotas.js';
 import { sumTokensUsed, sumTokensUsedByTarget, getRateLimitConfig, getUsageByModelForKey, diagnoseQuotaWindows } from '../src/services/quota.js';
+import { setQuotaBoost, clearQuotaBoost, getQuotaBoost } from '../src/services/quota-boost.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -180,6 +195,153 @@ describe('GET /admin/quotas/overview', () => {
     expect(body.data.apps).toEqual([]);
     expect(mockDb.select).toHaveBeenCalledTimes(1);
   });
+});
+
+// ── 临时额度端点（POST/DELETE /admin/quotas/:type/:id/temp-limit，2026-12）──
+describe('temp-limit endpoints', () => {
+  function targetRow() {
+    return {
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockReturnValue({
+          limit: vi.fn(async () => [{ id: 8, status: 'active', username: '李锦良' }]),
+        }),
+      }),
+    };
+  }
+
+  it('POST rejects when neither daily nor monthly token limit is provided', async () => {
+    const app = makeApp();
+    const res = await app.request('/admin/quotas/users/8/temp-limit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expiresAt: '2099-01-01' }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('POST rejects malformed or past expiry (real normalizeBoostWindow)', async () => {
+    const app = makeApp();
+    const malformed = await app.request('/admin/quotas/users/8/temp-limit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dailyTokens: 100, expiresAt: '01-01-2099' }),
+    });
+    expect(malformed.status).toBe(400);
+
+    const past = await app.request('/admin/quotas/users/8/temp-limit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dailyTokens: 100, expiresAt: '2020-01-01' }),
+    });
+    expect(past.status).toBe(400);
+    expect(setQuotaBoost).not.toHaveBeenCalled();
+  });
+
+  it('POST rejects invalid token values and unknown targets', async () => {
+    const app = makeApp();
+    const badValue = await app.request('/admin/quotas/users/8/temp-limit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dailyTokens: -5, expiresAt: '2099-01-01' }),
+    });
+    expect(badValue.status).toBe(400);
+
+    mockDb.select.mockReturnValue({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockReturnValue({
+          limit: vi.fn(async () => []), // 目标不存在
+        }),
+      }),
+    });
+    const notFound = await app.request('/admin/quotas/users/999/temp-limit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dailyTokens: 100, expiresAt: '2099-01-01' }),
+    });
+    expect(notFound.status).toBe(404);
+  });
+
+  it('POST writes a boost normalised to Beijing natural-day boundaries', async () => {
+    mockDb.select.mockReturnValue(targetRow());
+    const app = makeApp();
+    const res = await app.request('/admin/quotas/users/8/temp-limit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // 开始日期已过 → 归一 null=立即；截止 2099-01-01 → 当日 24:00（北京）
+      body: JSON.stringify({ dailyTokens: 500_000_000, startAt: '2020-01-01', expiresAt: '2099-01-01', note: '  冲量  ' }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.success).toBe(true);
+    expect(body.tempLimit.status).toBe('active');
+    expect(vi.mocked(setQuotaBoost).mock.calls[0][0]).toBe('user');
+    expect(vi.mocked(setQuotaBoost).mock.calls[0][1]).toBe(8);
+    const cfg = vi.mocked(setQuotaBoost).mock.calls[0][2];
+    expect(cfg.dailyTokens).toBe(500_000_000);
+    expect(cfg.monthlyTokens).toBeNull();
+    expect(cfg.startAt).toBeNull(); // 过去的开始日期 → 立即生效
+    expect(cfg.expiresAt).toBe('2099-01-01T16:00:00.000Z'); // 北京当日 24:00
+    expect(cfg.note).toBe('冲量'); // trim
+  });
+
+  it('POST keeps a future start date as scheduled', async () => {
+    mockDb.select.mockReturnValue(targetRow());
+    const app = makeApp();
+    const res = await app.request('/admin/quotas/users/8/temp-limit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ monthlyTokens: 1_000_000_000, startAt: '2099-01-01', expiresAt: '2099-01-02' }),
+    });
+
+    expect(res.status).toBe(200);
+    const cfg = vi.mocked(setQuotaBoost).mock.calls[0][2];
+    expect(cfg.startAt).toBe('2098-12-31T16:00:00.000Z'); // 北京 2099-01-01 00:00
+    expect(body_status(res)).resolves.toBe('scheduled');
+  });
+
+  it('DELETE clears the boost (idempotent success)', async () => {
+    mockDb.select.mockReturnValue(targetRow());
+    const app = makeApp();
+    const res = await app.request('/admin/quotas/users/8/temp-limit', { method: 'DELETE' });
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.success).toBe(true);
+    expect(clearQuotaBoost).toHaveBeenCalledWith('user', 8);
+  });
+
+  it('GET /quotas/:type/:id exposes tempLimit alongside merged limits', async () => {
+    vi.mocked(getRateLimitConfig).mockResolvedValue({
+      id: 1, targetType: 'user', targetId: 8, rpm: 60, qps: 10,
+      dailyTokens: 500_000_000, monthlyTokens: null, // 已合并的 effective 值
+    });
+    vi.mocked(sumTokensUsed).mockResolvedValue(0);
+    vi.mocked(getUsageByModelForKey).mockResolvedValue([]);
+    vi.mocked(getQuotaBoost).mockResolvedValue({
+      dailyTokens: 500_000_000, monthlyTokens: null,
+      startAt: null, expiresAt: '2099-01-01T16:00:00.000Z',
+      note: '冲量', createdAt: '2026-12-23T10:00:00.000Z',
+    });
+    mockDb.select.mockReturnValue(targetRow());
+
+    const app = makeApp();
+    const res = await app.request('/admin/quotas/users/8');
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    // limits = effective（已合并临时值），tempLimit = 原始临时配置 + 状态
+    expect(body.limits.dailyTokens).toBe(500_000_000);
+    expect(body.tempLimit.status).toBe('active');
+    expect(body.tempLimit.note).toBe('冲量');
+    expect(body.tempLimit.expiresAt).toBe('2099-01-01T16:00:00.000Z');
+  });
+
+  // 小 helper：异步读响应里的 tempLimit.status
+  async function body_status(res: Response): Promise<string> {
+    const b = await res.json() as any;
+    return b.tempLimit.status;
+  }
 });
 
 describe('POST /admin/:type/:id/restore', () => {

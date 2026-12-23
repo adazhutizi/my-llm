@@ -17,6 +17,14 @@ import {
   type QuotaWindowDiagnosis,
 } from '../../services/quota.js';
 import { parseModelPolicy } from '../../services/model-policy.js';
+import {
+  getQuotaBoost,
+  setQuotaBoost,
+  clearQuotaBoost,
+  normalizeBoostWindow,
+  boostStatus,
+  type QuotaBoostConfig,
+} from '../../services/quota-boost.js';
 import { isScopedViewerRole, scopedViewerOwnsKey, userInGroups } from '../../middleware/admin-auth.js';
 
 export const adminQuotas = new Hono();
@@ -210,6 +218,108 @@ adminQuotas.get('/quotas/overview', async (c) => {
   });
 });
 
+// ── POST /quotas/:type/:id/temp-limit（临时额度，2026-12）───────────────────
+// 管理员为实体临时提高日/月 Token 上限：不改动 rate_limits 原行，配置只存
+// Redis（TTL=截止+24h 自动清理）。覆盖语义：再次设置即替换整份配置。
+// 生效窗口以北京自然天为粒度（startAt=当日 00:00、expiresAt=当日 24:00），
+// 快捷档位（一天/一周等）由前端按「北京今天 + N 天」换算成日期提交。
+// viewer 写方法在 adminAuth 中间件层即拒（/admin/quotas 白名单 GET-only）。
+adminQuotas.post('/quotas/:type/:id/temp-limit', async (c) => {
+  const typeParam = c.req.param('type');
+  const id = Number(c.req.param('id'));
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'invalid_id' }, 400);
+  }
+  const resolved = resolveTarget(typeParam);
+  if (!resolved) {
+    return c.json({ error: 'invalid_type', valid: ['api_keys', 'users', 'apps'] }, 400);
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ error: '请求体须为 JSON' }, 400);
+  }
+
+  // 额度字段：至少一个、正整数（空 = 该窗口不覆盖，仍按原值）
+  const rawDaily = body.dailyTokens;
+  const rawMonthly = body.monthlyTokens;
+  const dailyTokens =
+    rawDaily == null ? null : Number(rawDaily);
+  const monthlyTokens =
+    rawMonthly == null ? null : Number(rawMonthly);
+  for (const [label, v] of [['dailyTokens', dailyTokens], ['monthlyTokens', monthlyTokens]] as const) {
+    if (v != null && (!Number.isSafeInteger(v) || v <= 0)) {
+      return c.json({ error: `${label} 须为正整数` }, 400);
+    }
+  }
+  if (dailyTokens == null && monthlyTokens == null) {
+    return c.json({ error: 'dailyTokens 与 monthlyTokens 至少填一项' }, 400);
+  }
+
+  // 生效窗口（北京自然天归一 + 校验）
+  const expiresAt = typeof body.expiresAt === 'string' ? body.expiresAt : '';
+  const startAt = typeof body.startAt === 'string' ? body.startAt : null;
+  const window = normalizeBoostWindow(startAt, expiresAt);
+  if (!window.ok) {
+    return c.json({ error: window.error }, 400);
+  }
+
+  const note = typeof body.note === 'string' ? body.note.trim().slice(0, 200) || null : null;
+
+  const db = getDb();
+  const [target] = await db
+    .select()
+    .from(resolved.table)
+    .where(eq(resolved.table.id, id))
+    .limit(1);
+  if (!target) {
+    return c.json({ error: 'not_found', type: resolved.type, id }, 404);
+  }
+
+  const cfg: QuotaBoostConfig = {
+    dailyTokens,
+    monthlyTokens,
+    startAt: window.start ? window.start.toISOString() : null,
+    expiresAt: window.end.toISOString(),
+    note,
+    createdAt: new Date().toISOString(),
+  };
+  await setQuotaBoost(resolved.type, id, cfg);
+
+  return c.json({ success: true, tempLimit: { ...cfg, status: boostStatus(cfg) } });
+});
+
+// ── DELETE /quotas/:type/:id/temp-limit ─────────────────────────────────────
+// 手动提前解除临时额度（配额立即回落原值）。幂等：无临时额度也返回成功。
+adminQuotas.delete('/quotas/:type/:id/temp-limit', async (c) => {
+  const typeParam = c.req.param('type');
+  const id = Number(c.req.param('id'));
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'invalid_id' }, 400);
+  }
+  const resolved = resolveTarget(typeParam);
+  if (!resolved) {
+    return c.json({ error: 'invalid_type', valid: ['api_keys', 'users', 'apps'] }, 400);
+  }
+
+  const db = getDb();
+  const [target] = await db
+    .select()
+    .from(resolved.table)
+    .where(eq(resolved.table.id, id))
+    .limit(1);
+  if (!target) {
+    return c.json({ error: 'not_found', type: resolved.type, id }, 404);
+  }
+
+  await clearQuotaBoost(resolved.type, id);
+  return c.json({ success: true });
+});
+
 // ── POST /:type/:id/restore ─────────────────────────────────────────────────
 
 adminQuotas.post('/:type/:id/restore', async (c) => {
@@ -335,8 +445,23 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
     }
   }
 
-  // Load rate limit config
+  // Load rate limit config（经 getRateLimitConfig = 已合并生效中的临时额度：
+  // limits/percentage/exceededWindows 均按临时值，用户侧栏与配额对话框展示
+  // 「实际未超」；概览批量端点刻意不合并，监控按固定额度显示超载信号）
   const limit = await getRateLimitConfig(resolved.type, id);
+  // 临时额度配置（展示用，含 active/scheduled/expired 状态；编辑表单的
+  // 预填数据源是 /admin/rate-limits（直查表 = 原值），不受合并影响）
+  const boost = await getQuotaBoost(resolved.type, id);
+  const tempLimit = boost
+    ? {
+        dailyTokens: boost.dailyTokens,
+        monthlyTokens: boost.monthlyTokens,
+        startAt: boost.startAt,
+        expiresAt: boost.expiresAt,
+        note: boost.note,
+        status: boostStatus(boost),
+      }
+    : null;
 
   // Load current usage. lastMonth is the full previous natural month
   // [prevMonthStart, monthStart) — a settled historical figure shown on the
@@ -418,6 +543,7 @@ adminQuotas.get('/quotas/:type/:id', async (c) => {
     id,
     status: target.status,
     limits,
+    tempLimit,
     usage: {
       today: todayUsage,
       month: monthUsage,

@@ -849,6 +849,36 @@ export function getQuotaStatus(type: 'api_keys' | 'users' | 'apps', id: number):
   return fetchJSON(`/quotas/${type}/${id}`);
 }
 
+// ── 临时额度（quota boost）─────────────────────────────────────────────────
+// 不改动原额度（rate_limits 原行保留），窗口内临时提高日/月上限；配置仅存
+// Redis，截止（北京自然天粒度）后自动回落。日期均为 'YYYY-MM-DD'（按北京
+// 时区理解，后端归一到当日 00:00 / 24:00）。
+const TEMP_LIMIT_TYPE_PATH = { app: 'apps', user: 'users', api_key: 'api_keys' } as const;
+
+export function setQuotaTempLimit(
+  type: 'app' | 'user' | 'api_key',
+  id: number,
+  data: {
+    dailyTokens?: number;
+    monthlyTokens?: number;
+    startAt?: string | null;
+    expiresAt: string;
+    note?: string;
+  },
+): Promise<{ success: boolean }> {
+  return fetchJSON(`/quotas/${TEMP_LIMIT_TYPE_PATH[type]}/${id}/temp-limit`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export function clearQuotaTempLimit(
+  type: 'app' | 'user' | 'api_key',
+  id: number,
+): Promise<{ success: boolean }> {
+  return fetchJSON(`/quotas/${TEMP_LIMIT_TYPE_PATH[type]}/${id}/temp-limit`, { method: 'DELETE' });
+}
+
 // 概览页配额卡片的批量数据源：一次返回所有配了限额的实体（不再受列表
 // 分页 pageSize 截断）及三窗口用量，取代逐实体 getQuotaStatus 的 N+1
 //（150 个请求 → 1 个）。百分比在页面端按后端同口径（Math.round）现算。

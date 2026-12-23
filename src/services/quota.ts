@@ -8,6 +8,7 @@ import {
   setRateLimitConfigCache,
   type CachedRateLimitRow,
 } from './quota-cache.js';
+import { getQuotaBoost, applyBoostToRow } from './quota-boost.js';
 
 export const DEFAULT_MAX_TOKENS = 4096;
 
@@ -296,8 +297,20 @@ export async function getRateLimitConfig(
       }
     : null;
 
-  await setRateLimitConfigCache(cacheKey, row);
-  return row;
+  // 临时额度（quota boost）单一注入点：在写缓存前合并生效中的临时上限。
+  // 所有下游（预检 quota-check、响应后禁用 checkQuota、自动恢复
+  // tryRestoreQuota、解封诊断 diagnoseQuotaWindows、限流器）都经本函数读
+  // limit，合并后自动按临时值执行；缓存的也是合并值（boost 设置/解除时
+  // invalidateRateLimitConfig 保证即刻生效）。getQuotaBoost 内部 fail-open
+  //（Redis 不可达 → 原额度）。global 行（id=null）无临时额度语义，跳过。
+  let effective = row;
+  if (id !== null && type !== 'global') {
+    const boost = await getQuotaBoost(type, id);
+    effective = applyBoostToRow(row, boost, type, id);
+  }
+
+  await setRateLimitConfigCache(cacheKey, effective);
+  return effective;
 }
 
 /**

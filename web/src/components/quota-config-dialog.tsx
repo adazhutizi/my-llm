@@ -12,10 +12,10 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Loader2 } from 'lucide-react';
-import { getEntityRateLimit, setEntityRateLimit, getQuotaStatus } from '@/lib/api';
-import { tokensToMillions, millionsToTokens, formatDateTime } from '@/lib/utils';
-import type { QuotaStatus, QuotaWindowDiagnosis } from '@/lib/types';
+import { Loader2, Zap, X } from 'lucide-react';
+import { getEntityRateLimit, setEntityRateLimit, getQuotaStatus, setQuotaTempLimit, clearQuotaTempLimit } from '@/lib/api';
+import { tokensToMillions, millionsToTokens, formatDateTime, beijingTodayStart } from '@/lib/utils';
+import type { QuotaStatus, QuotaWindowDiagnosis, QuotaTempLimit } from '@/lib/types';
 
 interface QuotaConfigDialogProps {
   open: boolean;
@@ -29,6 +29,28 @@ interface QuotaConfigDialogProps {
 
 const TYPE_MAP = { app: 'apps', user: 'users', api_key: 'api_keys' } as const;
 
+// 北京今天 + offsetDays 的日期串（'YYYY-MM-DD'，后端按北京时区归一到自然天边界）
+function beijingDateStr(offsetDays = 0): string {
+  const t = beijingTodayStart().getTime() + offsetDays * 86_400_000 + 8 * 3_600_000;
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+// 快捷档位：今天起 N 个自然天（含今天），expiresAt = 最后一天的日期（其 24:00 截止）
+const TEMP_QUICK_PRESETS = [
+  { label: '一天', days: 1 },
+  { label: '三天', days: 3 },
+  { label: '一周', days: 7 },
+  { label: '两周', days: 14 },
+  { label: '一个月', days: 30 },
+] as const;
+
+// 临时额度横幅的状态样式与文案
+const TEMP_STATUS_META: Record<QuotaTempLimit['status'], { label: string; cls: string }> = {
+  active: { label: '临时额度生效中', cls: 'border-sky-500/50 bg-sky-50 dark:bg-sky-950/30' },
+  scheduled: { label: '临时额度已预约', cls: 'border-amber-500/50 bg-amber-50 dark:bg-amber-950/30' },
+  expired: { label: '临时额度已过期（配额已回落）', cls: 'border-muted bg-muted/40' },
+};
+
 export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnly = false }: QuotaConfigDialogProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -39,6 +61,10 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnl
     monthlyTokens: '',
   });
   const [quota, setQuota] = useState<QuotaStatus | null>(null);
+  // 临时额度表单（独立于永久额度主表单——两套提交，互不污染）
+  const [tempForm, setTempForm] = useState({ dailyTokens: '', monthlyTokens: '', startAt: '', expiresAt: '', note: '' });
+  const [tempSaving, setTempSaving] = useState(false);
+  const [tempClearing, setTempClearing] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -71,6 +97,66 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnl
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [open, type, id]);
+
+  // 临时额度设置/解除后只重拉配额状态（limits 已合并临时值、tempLimit 横幅更新；
+  // 永久额度编辑表单的数据源是 /admin/rate-limits 原值，不需要重拉）
+  async function reloadQuotaStatus() {
+    try {
+      setQuota(await getQuotaStatus(TYPE_MAP[type], id));
+    } catch {
+      // 刷新失败保留旧数据（下次打开对话框重新拉取）
+    }
+  }
+
+  async function handleSetTempLimit(e: React.FormEvent) {
+    e.preventDefault();
+    const dailyTokens = millionsToTokens(tempForm.dailyTokens);
+    const monthlyTokens = millionsToTokens(tempForm.monthlyTokens);
+    if (dailyTokens == null && monthlyTokens == null) {
+      alert('临时日额度与月额度至少填一项（单位 M）');
+      return;
+    }
+    if (!tempForm.expiresAt) {
+      alert('请选择截止日期');
+      return;
+    }
+    setTempSaving(true);
+    try {
+      await setQuotaTempLimit(type, id, {
+        ...(dailyTokens != null ? { dailyTokens } : {}),
+        ...(monthlyTokens != null ? { monthlyTokens } : {}),
+        ...(tempForm.startAt ? { startAt: tempForm.startAt } : {}),
+        expiresAt: tempForm.expiresAt,
+        ...(tempForm.note.trim() ? { note: tempForm.note.trim() } : {}),
+      });
+      setTempForm({ dailyTokens: '', monthlyTokens: '', startAt: '', expiresAt: '', note: '' });
+      await reloadQuotaStatus();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : '设置临时额度失败');
+    } finally {
+      setTempSaving(false);
+    }
+  }
+
+  async function handleClearTempLimit() {
+    if (!confirm('确定解除临时额度？配额将立即回落到原额度。')) return;
+    setTempClearing(true);
+    try {
+      await clearQuotaTempLimit(type, id);
+      await reloadQuotaStatus();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : '解除临时额度失败');
+    } finally {
+      setTempClearing(false);
+    }
+  }
+
+  // 临时额度窗口的显示文案：北京自然天区间（start 为空 = 设置即生效）
+  function tempWindowLabel(t: QuotaTempLimit): string {
+    const end = formatDateTime(t.expiresAt).slice(0, 16);
+    const start = t.startAt ? formatDateTime(t.startAt).slice(0, 16) : null;
+    return start ? `${start} ~ ${end}（北京）` : `即日起 ~ ${end}（北京）`;
+  }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -134,6 +220,40 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnl
               </div>
             )}
 
+            {/* 临时额度横幅：状态 + 值 + 自然天窗口 + 备注（设置/解除后即时刷新）。
+                永久额度表单的预填值始终来自 /admin/rate-limits 原值，不受临时额度影响。 */}
+            {quota?.tempLimit && (
+              <div className={`rounded-lg border p-3 space-y-1.5 ${TEMP_STATUS_META[quota.tempLimit.status].cls}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold flex items-center gap-1.5">
+                    <Zap className="h-4 w-4" />
+                    {TEMP_STATUS_META[quota.tempLimit.status].label}
+                  </p>
+                  {!readOnly && quota.tempLimit.status !== 'expired' && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs shrink-0"
+                      onClick={handleClearTempLimit}
+                      disabled={tempClearing}
+                    >
+                      {tempClearing ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <X className="mr-1 h-3 w-3" />}
+                      解除
+                    </Button>
+                  )}
+                </div>
+                <p className="text-xs">
+                  {quota.tempLimit.dailyTokens != null && `日额度 ${formatTokens(quota.tempLimit.dailyTokens)} `}
+                  {quota.tempLimit.monthlyTokens != null && `月额度 ${formatTokens(quota.tempLimit.monthlyTokens)} `}
+                  <span className="text-muted-foreground">· {tempWindowLabel(quota.tempLimit)}</span>
+                </p>
+                {quota.tempLimit.note && (
+                  <p className="text-xs text-muted-foreground">备注：{quota.tempLimit.note}</p>
+                )}
+              </div>
+            )}
+
             {/* Current usage */}
             {quota && (
               <div className="rounded-lg bg-muted p-3 space-y-2">
@@ -192,6 +312,59 @@ export function QuotaConfigDialog({ open, onOpenChange, type, id, label, readOnl
                 </div>
               </div>
             </div>
+
+            {/* 临时额度（quota boost）：不改动上方永久额度，按北京自然天窗口临时
+                提高；独立提交（与主表单的「保存」分开，避免误固化临时值） */}
+            {!readOnly && (
+              <div className="space-y-3 rounded-lg border border-dashed p-3">
+                <p className="text-xs font-semibold text-muted-foreground">
+                  临时额度 <span className="font-normal text-muted-foreground/70">（不改动永久额度，到期自动回落）</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground">快捷：</span>
+                  {TEMP_QUICK_PRESETS.map((p) => (
+                    <Button
+                      key={p.label}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => setTempForm({ ...tempForm, expiresAt: beijingDateStr(p.days - 1) })}
+                    >
+                      {p.label}
+                    </Button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs">开始日期（可选）</Label>
+                    <Input type="date" value={tempForm.startAt} onChange={(e) => setTempForm({ ...tempForm, startAt: e.target.value })} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">截止日期（必填）</Label>
+                    <Input type="date" value={tempForm.expiresAt} onChange={(e) => setTempForm({ ...tempForm, expiresAt: e.target.value })} required />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs">临时日额度（M）</Label>
+                    <Input type="number" min="0" step="0.1" value={tempForm.dailyTokens} onChange={(e) => setTempForm({ ...tempForm, dailyTokens: e.target.value })} placeholder="不调整" />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">临时月额度（M）</Label>
+                    <Input type="number" min="0" step="0.1" value={tempForm.monthlyTokens} onChange={(e) => setTempForm({ ...tempForm, monthlyTokens: e.target.value })} placeholder="不调整" />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">备注（可选）</Label>
+                  <Input value={tempForm.note} onChange={(e) => setTempForm({ ...tempForm, note: e.target.value })} placeholder="如：年底冲量" maxLength={200} />
+                </div>
+                <Button type="button" variant="secondary" size="sm" onClick={handleSetTempLimit} disabled={tempSaving}>
+                  {tempSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {tempSaving ? '设置中...' : '设置临时额度'}
+                </Button>
+              </div>
+            )}
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{readOnly ? '关闭' : '取消'}</Button>

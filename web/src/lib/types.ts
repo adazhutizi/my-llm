@@ -591,11 +591,27 @@ export interface QuotaOverview {
   apps: QuotaOverviewItem[];
 }
 
+/** 临时额度（quota boost）：不改动原额度，窗口内临时提高日/月上限。
+ *  配置仅存 Redis（不落库），截止后自动回落；窗口以北京自然天为粒度。 */
+export interface QuotaTempLimit {
+  dailyTokens: number | null;
+  monthlyTokens: number | null;
+  /** 生效开始（UTC ISO，北京自然日 00:00；null = 创建即生效）。 */
+  startAt: string | null;
+  /** 生效截止（UTC ISO，北京自然日 24:00 = 次日 00:00）。 */
+  expiresAt: string;
+  note: string | null;
+  status: 'active' | 'scheduled' | 'expired';
+}
+
 export interface QuotaStatus {
   type: string;
   id: number;
   status: string;
+  /** 生效上限（已合并生效中的临时额度——展示按实际执行口径）。 */
   limits: { dailyTokens: number | null; monthlyTokens: number | null };
+  /** 当前临时额度配置；null = 无。 */
+  tempLimit?: QuotaTempLimit | null;
   usage: {
     today: { tokens: number; percentage?: number };
     month: { tokens: number; percentage?: number };
