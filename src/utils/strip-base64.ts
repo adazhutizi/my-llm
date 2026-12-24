@@ -30,8 +30,16 @@ export const RAW_BASE64_MIN_LEN = 1024;
 
 // data:<mime>[;params];base64,<payload> —— 整条 JSON 字符串值。
 // base64 字母表 [A-Za-z0-9+/=] 在 JSON 字符串里无需转义,正则安全。
-const DATA_URL_RE =
-  /"data:([a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+)((?:;[a-zA-Z0-9=+-]+)*);base64,([A-Za-z0-9+/=]+)"/g;
+// 中间参数 = 非分号非引号非反斜杠的普通字符 + 转义序列(\\.)——视频 data URL 常带
+// codecs 声明(;codecs=\"avc1.42E01E,mp4a.40.2\",含点/逗号/引号,2026-12 补:窄字符类
+// [a-zA-Z0-9=+-] 会让整条漏剥)。**裸引号必须是参数段终点**:JSON 字符串边界,放任吞越
+// (如 [^;]+)会让单次贪婪匹配横跨相邻两条 url 之间的整个 JSON 结构,替换后静默丢字段。
+// ";base64," 尾锚保证参数段不吞 payload。
+const DATA_URL_PARAM = '((?:;(?:[^;"\\\\]|\\\\.)+)*)';
+const DATA_URL_RE = new RegExp(
+  `"data:([a-zA-Z0-9.+-]+\\/[a-zA-Z0-9.+-]+)${DATA_URL_PARAM};base64,([A-Za-z0-9+/=]+)"`,
+  'g',
+);
 
 // "data":"<payload>" —— Anthropic source.data / OpenAI input_audio.data。
 // JSON.stringify 输出无空格,\s* 仅防御手工构造的字符串。

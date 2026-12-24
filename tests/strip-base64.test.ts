@@ -135,3 +135,27 @@ describe('stripInlineBase64', () => {
     expect(stripInlineBase64(body)).toBe(body);
   });
 });
+
+// 视频场景(2026-12 补):data URL 带 codecs 等含点/逗号/引号的中间参数,
+// 窄字符类会让整条漏剥——见 strip-base64.ts 的正则注释。
+describe('stripInlineBase64 - video/audio data URLs with codec params', () => {
+  it('strips video data URLs with codecs param (dots/commas/quotes)', () => {
+    const body = { url: `data:video/mp4;codecs="avc1.42E01E,mp4a.40.2";base64,${b64(4000)}` };
+    const out = stripInlineBase64(body) as { url: string };
+    expect(out.url).toBe('data:video/mp4;codecs="avc1.42E01E,mp4a.40.2";base64,<omitted 3000B>');
+  });
+
+  it('strips audio data URLs and keeps format fields (multipart of AV stack)', () => {
+    const body = {
+      parts: [
+        { type: 'video_url', video_url: { url: `data:video/webm;codecs=vp9;base64,${b64(2048)}` } },
+        { type: 'input_audio', input_audio: { data: b64(1500), format: 'wav' } },
+      ],
+    };
+    const out = stripInlineBase64(body) as typeof body;
+    expect((out.parts[0].video_url as { url: string }).url).toBe(
+      'data:video/webm;codecs=vp9;base64,<omitted 1536B>',
+    );
+    expect((out.parts[1].input_audio as { data: string }).data).toBe('<omitted 1125B base64>');
+  });
+});
