@@ -208,3 +208,62 @@ describe('requestLogMiddleware - multipart content-type 大小写变体', () => 
     });
   });
 });
+
+// ─── 落库剥离内联 base64(2026-12)───────────────────────────────────────────
+// vision agentic 会话多轮重发内联图片,单行 request_body 可达几十 MB(生产实测
+// 54 张图=49MB)。persistRequestLog 收口对所有落库路径生效:落库副本替换为
+// 占位符(保留 mime+解码字节数),共享缓存对象不动(passthrough 转发上游要原图)。
+describe('requestLogMiddleware - strips inline base64 before persist', () => {
+  const usage: UsageData = {
+    model: 'gpt-4o', provider: 'openai',
+    promptTokens: 1, completionTokens: 1,
+  };
+
+  function detailRequestBody(): Record<string, unknown> {
+    // results[1] = 第二次 insert(request_details),其 values 的首个调用参数。
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const results = mockDb.insert.mock.results as any;
+    return results[1].value.values.mock.calls[0][0].requestBody;
+  }
+
+  it('落库前剥离 data URL 与裸 base64(Anthropic source.data)两种形态', async () => {
+    const app = makeApp(auth, usage);
+    const body = {
+      model: 'gpt-4o',
+      messages: [
+        { role: 'user', content: [
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${'A'.repeat(4000)}` } },
+        ] },
+        { role: 'user', content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'B'.repeat(2048) } },
+        ] },
+      ],
+    };
+    await app.request('/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    expect(mockDb.insert).toHaveBeenCalledTimes(2);
+    const persisted = detailRequestBody();
+    const parts = (persisted as typeof body).messages.flatMap((m) => m.content as Array<Record<string, never>>);
+    expect(parts[0].image_url.url).toBe('data:image/png;base64,<omitted 3000B>');
+    expect(parts[1].source.data).toBe('<omitted 1536B base64>');
+    expect(parts[1].source.media_type).toBe('image/jpeg');
+    // 文本字段原样
+    expect((persisted as typeof body).model).toBe('gpt-4o');
+  });
+
+  it('无 base64 的请求体照旧落库(快速路径,内容不变)', async () => {
+    const app = makeApp(auth, usage);
+    await app.request('/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ stream: true, model: 'gpt-4', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(detailRequestBody()).toEqual({
+      stream: true, model: 'gpt-4', messages: [{ role: 'user', content: 'hi' }],
+    });
+  });
+});

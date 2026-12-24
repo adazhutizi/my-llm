@@ -4,6 +4,7 @@ import { getDb } from '../db/index.js';
 import { requestLogs, requestDetails } from '../db/schema.js';
 import { getLogger } from '../utils/logger.js';
 import { rawHeaderPairs } from '../utils/headers.js';
+import { stripInlineBase64 } from '../utils/strip-base64.js';
 import type { AuthContext } from './auth.js';
 import type { UsageData } from './usage-track.js';
 
@@ -138,7 +139,11 @@ export async function persistRequestLog(
     requestMethod: c.req.method,
     requestPath: c.req.path,
     requestHeaders: captureRawRequestHeaders(c),
-    requestBody: requestBody as Record<string, unknown> | null,
+    // 落库副本剥离内联 base64(vision 会话多轮重发可把单行撑到几十 MB)。
+    // 快速路径无 base64 时返回原引用;绝不改共享缓存对象(透传上游要原图)。
+    // 全部落库路径(非流式中间件/流式回调/dedicated/passthrough/models 特判)
+    // 都经此收口。upsert 的 set 用 VALUES(request_body) 引用插入值,无需另改。
+    requestBody: stripInlineBase64(requestBody) as Record<string, unknown> | null,
     responseStatus: c.res.status,
     responseHeaders: responseLog?.responseHeaders ?? null,
     responseBody: responseLog?.responseBody ?? null,
